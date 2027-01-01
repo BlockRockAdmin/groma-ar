@@ -67,6 +67,12 @@ data class ArCoreLiveFrameState(
     val autoLoopClosed: Boolean = false,
     val projectedAutoWalls: List<ProjectedSegment2D> = emptyList(),
     val projectedAutoCorners: List<ProjectedCorner2D> = emptyList(),
+    val alignedPlanCorners: List<Point2D> = emptyList(),
+    val projectedPlanGuideSegments: List<ProjectedSegment2D> = emptyList(),
+    val projectedNextPlanCorner: ProjectedCorner2D? = null,
+    val projectedNextPlanVerticalBeacon: ProjectedSegment2D? = null,
+    val nextExpectedPlanCorner: Point2D? = null,
+    val nextExpectedPlanCornerIndex: Int? = null,
     val sessionError: String? = null
 )
 

@@ -582,6 +582,10 @@ object RoomMeshBuilder {
             sb.appendLine(String.format(Locale.US, "   - Pittura stimata (2 mani): %.1f L", rm.paintLitersTwoCoats))
             sb.appendLine("   - Lati: ${rm.wallLengths.joinToString(" × ") { RoomGeometryEngine.formatLength(it, unitSystem) }}")
             sb.appendLine("   - Aperture: ${rm.doorCount} porte, ${rm.windowCount} finestre")
+            if (room.fromPlanCornerIndices.isNotEmpty()) {
+                val labels = room.fromPlanCornerIndices.sorted().joinToString(", ") { "A${it + 1}" }
+                sb.appendLine("   - Angoli da pianta (stimati): $labels")
+            }
             sb.appendLine()
         }
         return sb.toString()

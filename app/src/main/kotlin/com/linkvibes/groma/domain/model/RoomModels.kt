@@ -121,7 +121,8 @@ data class RoomModel(
     val scannedWithArCore: Boolean = false,
     val depthSamplesCount: Int = 0,
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val backgroundPlan: FloorPlanReference? = null
+    val backgroundPlan: FloorPlanReference? = null,
+    val fromPlanCornerIndices: Set<Int> = emptySet()
 )
 
 @Serializable

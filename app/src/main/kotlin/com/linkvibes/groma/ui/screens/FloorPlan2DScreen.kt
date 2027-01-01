@@ -79,6 +79,7 @@ import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
 import com.linkvibes.groma.domain.model.RoomModel
 import com.linkvibes.groma.domain.model.UnitSystem
+import com.linkvibes.groma.ui.components.FromPlanCornerColor
 import com.linkvibes.groma.ui.components.SpatialSegmentedControl
 import com.linkvibes.groma.ui.components.rememberSpringEntranceProgress
 import com.linkvibes.groma.ui.components.springBounce
@@ -492,6 +493,7 @@ fun FloorPlan2DScreen(
                     shadowElevation = 2.dp,
                     border = BorderStroke(0.6.dp, palette.hairline)
                 ) {
+                    val hasFromPlanCorners = roomsToShow.any { it.fromPlanCornerIndices.isNotEmpty() }
                     Row(
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -500,6 +502,9 @@ fun FloorPlan2DScreen(
                         LegendDot("Porta", palette.warmOak)
                         LegendDot("Finestra", palette.spatialBlueSoft)
                         LegendDot("Arco", palette.sageGreen)
+                        if (hasFromPlanCorners) {
+                            LegendDot("Da pianta", FromPlanCornerColor)
+                        }
                     }
                 }
             }
@@ -604,15 +609,25 @@ fun FloorPlan2DScreen(
                     ) {
                         activeRoom.corners.indices.forEach { idx ->
                             val isSel = idx == safeCornerIdx
+                            val isFromPlan = idx in activeRoom.fromPlanCornerIndices
                             Surface(
                                 modifier = Modifier.springBounce(onClick = { selectedCornerIdx = idx }),
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (isSel) palette.spatialBlue else palette.canvasBg
+                                color = when {
+                                    isSel -> palette.spatialBlue
+                                    isFromPlan -> FromPlanCornerColor.copy(alpha = 0.16f)
+                                    else -> palette.canvasBg
+                                },
+                                border = if (isFromPlan && !isSel) BorderStroke(0.9.dp, FromPlanCornerColor) else null
                             ) {
                                 Text(
-                                    text = "A${idx + 1}",
+                                    text = if (isFromPlan) "A${idx + 1} · P" else "A${idx + 1}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSel) palette.onPrimaryAccent else palette.inkSecondary,
+                                    color = when {
+                                        isSel -> palette.onPrimaryAccent
+                                        isFromPlan -> FromPlanCornerColor
+                                        else -> palette.inkSecondary
+                                    },
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                                 )
@@ -1096,9 +1111,11 @@ private fun ArchitecturalPaperCanvas(
                     val p = worldToPx(pt)
                     val isDragging = idx == draggingCornerIndex
                     val isSelected = idx == selectedCornerIndex
+                    val isFromPlan = idx in room.fromPlanCornerIndices
                     val handleColor = when {
                         isDragging -> Color(0xFF22C55E)
                         isSelected -> palette.spatialBlue
+                        isFromPlan -> FromPlanCornerColor
                         else -> palette.blueprintWall
                     }
                     drawCircle(color = handleColor.copy(alpha = if (isDragging) 0.30f else 0.18f), radius = if (isDragging) 30f else 22f, center = p)
@@ -1106,10 +1123,17 @@ private fun ArchitecturalPaperCanvas(
                     drawCircle(color = palette.blueprintPaper, radius = 5.5f, center = p)
                 }
             } else {
-                for (pt in wc) {
+                wc.forEachIndexed { idx, pt ->
                     val p = worldToPx(pt)
-                    drawCircle(color = palette.blueprintPaper, radius = 5.5f, center = p)
-                    drawCircle(color = palette.blueprintWall, radius = 3.2f, center = p)
+                    if (idx in room.fromPlanCornerIndices) {
+                        // Distinct magenta marker for corners taken «da pianta» (Tappa B Point #7)
+                        drawCircle(color = FromPlanCornerColor.copy(alpha = 0.24f), radius = 13f, center = p)
+                        drawCircle(color = FromPlanCornerColor, radius = 7.2f, center = p)
+                        drawCircle(color = palette.blueprintPaper, radius = 2.8f, center = p)
+                    } else {
+                        drawCircle(color = palette.blueprintPaper, radius = 5.5f, center = p)
+                        drawCircle(color = palette.blueprintWall, radius = 3.2f, center = p)
+                    }
                 }
             }
         }

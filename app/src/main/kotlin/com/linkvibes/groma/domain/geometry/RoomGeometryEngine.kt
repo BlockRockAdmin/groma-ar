@@ -546,7 +546,18 @@ object RoomGeometryEngine {
                 else -> op
             }
         }
-        return room.copy(corners = trimmed, openings = remappedOpenings)
+        val remappedFromPlan = room.fromPlanCornerIndices.mapNotNull { idx ->
+            when {
+                idx == cornerIndex -> null
+                idx > cornerIndex -> idx - 1
+                else -> idx
+            }
+        }.toSet()
+        return room.copy(
+            corners = trimmed,
+            openings = remappedOpenings,
+            fromPlanCornerIndices = remappedFromPlan
+        )
     }
 
     /**
@@ -564,7 +575,14 @@ object RoomGeometryEngine {
         val remappedOpenings = room.openings.map { op ->
             if (op.wallIndex > wallIndex) op.copy(wallIndex = op.wallIndex + 1) else op
         }
-        return room.copy(corners = updated, openings = remappedOpenings)
+        val remappedFromPlan = room.fromPlanCornerIndices.map { idx ->
+            if (idx > wallIndex) idx + 1 else idx
+        }.toSet()
+        return room.copy(
+            corners = updated,
+            openings = remappedOpenings,
+            fromPlanCornerIndices = remappedFromPlan
+        )
     }
 
     /**

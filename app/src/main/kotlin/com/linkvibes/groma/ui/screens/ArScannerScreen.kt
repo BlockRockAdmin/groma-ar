@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DoorFront
 import androidx.compose.material.icons.outlined.Draw
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.GetApp
 import androidx.compose.material.icons.outlined.GpsFixed
 import androidx.compose.material.icons.outlined.GridOn
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -129,18 +131,24 @@ import com.linkvibes.groma.data.FloorPlanLoadResult
 import com.linkvibes.groma.data.FloorPlanStorage
 import com.linkvibes.groma.data.PdfInspectResult
 import com.linkvibes.groma.domain.geometry.FloorPlanOverlayMath
+import com.linkvibes.groma.domain.geometry.PlanGuideAligner
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.FloorPlanReference
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
+import com.linkvibes.groma.domain.model.RoomModel
 import com.linkvibes.groma.domain.model.UnitSystem
 import com.linkvibes.groma.ui.components.FloorPlanCalibrationDialog
+import com.linkvibes.groma.ui.components.FromPlanCornerColor
 import com.linkvibes.groma.ui.components.PdfPageSelectorDialog
+import com.linkvibes.groma.ui.components.PlanComparisonDialog
+import com.linkvibes.groma.ui.components.PlanGuidePickerDialog
 import com.linkvibes.groma.ui.components.SpatialSegmentedControl
 import com.linkvibes.groma.ui.components.springBounce
 import com.linkvibes.groma.ui.theme.SpatialColors
 import com.linkvibes.groma.ui.viewmodel.ActiveScanState
+import com.linkvibes.groma.ui.viewmodel.PlanComparisonSummary
 import com.linkvibes.groma.ui.viewmodel.RoomScanUiState
 import com.linkvibes.groma.ui.viewmodel.ScannerMode
 import kotlinx.coroutines.Dispatchers
@@ -157,7 +165,7 @@ fun ArScannerScreen(
     onArSessionClosed: (Long) -> Unit,
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
-    onExactCornerAnchored: (Point2D, Float, Boolean) -> Unit,
+    onExactCornerAnchored: (Point2D, Float, Boolean, Boolean) -> Unit,
     onTruncatedAfterCorner: (Int) -> Unit,
     onAllAnchorsRealigned: (List<Point2D>, Float, Float) -> Unit,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
@@ -176,6 +184,9 @@ fun ArScannerScreen(
     onToggleFloorPlanVisibility: () -> Unit,
     onSetFloorPlanOpacity: (Float) -> Unit,
     onRemoveManualFloorPlan: () -> Unit,
+    onStartPlanGuide: (RoomModel, Int, Int) -> Boolean,
+    onClearPlanGuide: () -> Unit,
+    onDismissWallDiscrepancy: () -> Unit,
     onShowMessage: (String) -> Unit,
     onSaveRoom: (List<Point2D>?) -> Boolean,
     onExitArScanner: () -> Unit
@@ -223,6 +234,9 @@ fun ArScannerScreen(
                 onSelectGuideMode = onSelectGuideMode,
                 onSelectMode = onSelectMode,
                 onSetCeilingHeight = onSetCeilingHeight,
+                onStartPlanGuide = onStartPlanGuide,
+                onClearPlanGuide = onClearPlanGuide,
+                onDismissWallDiscrepancy = onDismissWallDiscrepancy,
                 onSaveRoom = onSaveRoom,
                 onExitArScanner = onExitArScanner
             )
@@ -365,7 +379,7 @@ private fun LiveArCoreScannerContent(
     onArSessionClosed: (Long) -> Unit,
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
-    onExactCornerAnchored: (Point2D, Float, Boolean) -> Unit,
+    onExactCornerAnchored: (Point2D, Float, Boolean, Boolean) -> Unit,
     onTruncatedAfterCorner: (Int) -> Unit,
     onAllAnchorsRealigned: (List<Point2D>, Float, Float) -> Unit,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
@@ -379,6 +393,9 @@ private fun LiveArCoreScannerContent(
     onSelectGuideMode: (GuideMode) -> Unit,
     onSelectMode: (ScannerMode) -> Unit,
     onSetCeilingHeight: (Float) -> Unit,
+    onStartPlanGuide: (RoomModel, Int, Int) -> Boolean,
+    onClearPlanGuide: () -> Unit,
+    onDismissWallDiscrepancy: () -> Unit,
     onSaveRoom: (List<Point2D>?) -> Boolean,
     onExitArScanner: () -> Unit
 ) {
@@ -400,6 +417,12 @@ private fun LiveArCoreScannerContent(
     var tappedCornerIdx by remember { mutableStateOf<Int?>(null) }
     var realigningCornerIdx by remember { mutableStateOf<Int?>(null) }
     var pendingNearlyOrthoSave by remember { mutableStateOf<NearlyOrthoSaveCheck?>(null) }
+    var showPlanGuidePicker by remember { mutableStateOf(false) }
+    var showLivePlanComparison by remember { mutableStateOf(false) }
+
+    val availableGuideRooms = remember(state.activeProject?.rooms) {
+        state.activeProject?.rooms?.filter { it.corners.size >= 3 }.orEmpty()
+    }
 
     val isGuideActive = !scan.isClosed &&
         realigningCornerIdx == null &&
@@ -544,6 +567,8 @@ private fun LiveArCoreScannerContent(
             isPerimeterClosed = scan.isClosed,
             guideMode = scan.guideMode,
             isRealigning = realigningCornerIdx != null,
+            guidePlanCorners = scan.planGuide?.orderedPlanCorners.orEmpty(),
+            fromPlanCornerIndices = scan.fromPlanCornerIndices,
             onSessionStarted = onArSessionStarted,
             onSessionClosed = onArSessionClosed,
             onFrameState = onArCoreFrameUpdate,
@@ -603,6 +628,53 @@ private fun LiveArCoreScannerContent(
                     cap = StrokeCap.Round,
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 10f))
                 )
+            }
+
+            // Tappa B: Rigidly aligned reference floor plan outline projected dashed on the floor
+            // (active from 2nd corner onward in 90°, Dritto, AND Libero; strictly visual/advisory)
+            for (seg in live.projectedPlanGuideSegments) {
+                drawLine(
+                    color = FromPlanCornerColor.copy(alpha = 0.86f),
+                    start = Offset(seg.startX, seg.startY),
+                    end = Offset(seg.endX, seg.endY),
+                    strokeWidth = 5.5f,
+                    cap = StrokeCap.Round,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(20f, 12f))
+                )
+            }
+            live.projectedNextPlanVerticalBeacon?.let { beacon ->
+                drawLine(
+                    color = FromPlanCornerColor.copy(alpha = 0.55f),
+                    start = Offset(beacon.startX, beacon.startY),
+                    end = Offset(beacon.endX, beacon.endY),
+                    strokeWidth = 3.5f,
+                    cap = StrokeCap.Round,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f))
+                )
+            }
+            live.projectedNextPlanCorner?.let { nextPt ->
+                val nPos = Offset(nextPt.screenX, nextPt.screenY)
+                drawCircle(color = FromPlanCornerColor.copy(alpha = 0.24f), radius = 30f, center = nPos)
+                drawCircle(
+                    color = FromPlanCornerColor,
+                    radius = 16f,
+                    center = nPos,
+                    style = Stroke(width = 3.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)))
+                )
+                drawCircle(color = FromPlanCornerColor, radius = 5.5f, center = nPos)
+                if (nextPt.cornerIndex >= 0) {
+                    val predLabel = "Prev. ${nextPt.cornerIndex + 1}"
+                    val tw = guideLengthTextPaint.measureText(predLabel)
+                    drawIntoCanvas { canvas ->
+                        val native = canvas.nativeCanvas
+                        native.drawRoundRect(
+                            nPos.x - tw * 0.5f - 12f, nPos.y - 54f,
+                            nPos.x + tw * 0.5f + 12f, nPos.y - 20f,
+                            16f, 16f, guideLengthBgPaint
+                        )
+                        native.drawText(predLabel, nPos.x, nPos.y - 29f, guideLengthTextPaint)
+                    }
+                }
             }
 
             for (autoPt in live.projectedAutoCorners) {
@@ -715,8 +787,10 @@ private fun LiveArCoreScannerContent(
                 pts.forEach { p ->
                     val cornerIdx = p.cornerIndex
                     val isRealignTarget = realigningCornerIdx == cornerIdx
+                    val isFromPlan = cornerIdx in scan.fromPlanCornerIndices
                     val fillColor = when {
                         isRealignTarget -> Color(0xFFF59E0B)
+                        isFromPlan -> FromPlanCornerColor
                         cornerIdx == 0 -> Color(0xFF22C55E)
                         else -> Color.White
                     }
@@ -861,48 +935,117 @@ private fun LiveArCoreScannerContent(
                 }
             }
 
-            // Second top row: Quick 90° | Dritto | Libero selector (left) + Compact Minimap (right)
+            // Second top row: Quick 90° | Dritto | Libero selector + Plan Guide pill (left) + Compact Minimap (right)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = SpatialColors.GlassDark,
-                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = SpatialColors.GlassDark,
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f))
                     ) {
-                        GuideMode.entries.forEach { mode ->
-                            val selected = scan.guideMode == mode
-                            val pillColor = when {
-                                selected && mode == GuideMode.ORTHO_90 -> Color(0xE622C55E)
-                                selected && mode == GuideMode.STRAIGHT -> Color(0xE638BDF8)
-                                selected -> Color(0xE6F59E0B)
-                                else -> Color.Transparent
+                        Row(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            GuideMode.entries.forEach { mode ->
+                                val selected = scan.guideMode == mode
+                                val pillColor = when {
+                                    selected && mode == GuideMode.ORTHO_90 -> Color(0xE622C55E)
+                                    selected && mode == GuideMode.STRAIGHT -> Color(0xE638BDF8)
+                                    selected -> Color(0xE6F59E0B)
+                                    else -> Color.Transparent
+                                }
+                                Surface(
+                                    modifier = Modifier.springBounce(onClick = { onSelectGuideMode(mode) }),
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = pillColor
+                                ) {
+                                    Text(
+                                        text = mode.labelIt,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected && mode != GuideMode.ORTHO_90) Color(0xFF07080B) else Color.White,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
-                            Surface(
-                                modifier = Modifier.springBounce(onClick = { onSelectGuideMode(mode) }),
-                                shape = RoundedCornerShape(999.dp),
-                                color = pillColor
+                        }
+                    }
+
+                    // Tappa B: «Usa pianta guida» quick pill (works in 90°, Dritto, AND Libero!)
+                    if (scan.planGuide != null) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xDF1B0E24),
+                            border = BorderStroke(0.9.dp, FromPlanCornerColor.copy(alpha = 0.78f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Icon(
+                                    Icons.Outlined.Explore,
+                                    contentDescription = null,
+                                    tint = FromPlanCornerColor,
+                                    modifier = Modifier.size(14.dp)
+                                )
                                 Text(
-                                    text = mode.labelIt,
+                                    text = "Guida: ${scan.planGuide.sourceRoomName}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected && mode != GuideMode.ORTHO_90) Color(0xFF07080B) else Color.White,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Surface(
+                                    modifier = Modifier.springBounce(onClick = onClearPlanGuide),
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.16f)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Close,
+                                        contentDescription = "Disattiva pianta guida",
+                                        tint = Color.White,
+                                        modifier = Modifier.padding(3.dp).size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else if (availableGuideRooms.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier.springBounce(onClick = { showPlanGuidePicker = true }),
+                            shape = RoundedCornerShape(999.dp),
+                            color = SpatialColors.GlassDark,
+                            border = BorderStroke(0.8.dp, FromPlanCornerColor.copy(alpha = 0.55f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Explore,
+                                    contentDescription = null,
+                                    tint = FromPlanCornerColor,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Usa pianta guida",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
                     }
                 }
 
-                if (scan.corners.isNotEmpty() || live.autoDetectedCorners.isNotEmpty()) {
+                if (scan.corners.isNotEmpty() || live.autoDetectedCorners.isNotEmpty() || live.alignedPlanCorners.isNotEmpty()) {
                     LiveScanMinimap(scan = scan, unitSystem = state.unitSystem)
                 }
             }
@@ -944,6 +1087,96 @@ private fun LiveArCoreScannerContent(
                         )
                         TextButton(onClick = { realigningCornerIdx = null }) {
                             Text("Annulla", color = Color(0xFFF59E0B), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // Tappa B: «Usa la pianta» (for completely occluded corner) & «Confronto» wall table
+            // Available in ALL modes: 90°, Dritto, AND Libero!
+            val planCornerTarget = if (
+                scan.planGuide != null &&
+                !scan.isClosed &&
+                realigningCornerIdx == null &&
+                scan.corners.size >= 2 &&
+                scan.corners.size < scan.planGuide.orderedPlanCorners.size
+            ) {
+                live.nextExpectedPlanCorner
+            } else {
+                null
+            }
+            val canPreviewComparison = scan.planGuide != null &&
+                realigningCornerIdx == null &&
+                scan.corners.size >= 3
+
+            if (planCornerTarget != null || canPreviewComparison) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (planCornerTarget != null) {
+                        Surface(
+                            modifier = Modifier.springBounce(onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                commandBus.requestPlaceExactAnchor(
+                                    point = planCornerTarget,
+                                    floorElevationY = scan.arFloorElevationY,
+                                    closeAfter = false,
+                                    markFromPlan = true
+                                )
+                            }),
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xE886198F),
+                            border = BorderStroke(1.dp, FromPlanCornerColor),
+                            shadowElevation = 6.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Explore,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Usa la pianta (A${scan.corners.size + 1})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    if (canPreviewComparison) {
+                        Surface(
+                            modifier = Modifier.springBounce(onClick = { showLivePlanComparison = true }),
+                            shape = RoundedCornerShape(999.dp),
+                            color = SpatialColors.GlassDark,
+                            border = BorderStroke(0.9.dp, FromPlanCornerColor.copy(alpha = 0.65f)),
+                            shadowElevation = 4.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Outlined.TableChart,
+                                    contentDescription = null,
+                                    tint = FromPlanCornerColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "Confronto",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -1349,11 +1582,65 @@ private fun LiveArCoreScannerContent(
                         .padding(bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Text(
-                        text = "Opzioni Rilievo",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.inkPrimary
-                    )
+                        Text(
+                            text = "Opzioni Rilievo",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.inkPrimary
+                        )
+
+                        // Tappa B: Plan Guide entry inside Options sheet too
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .springBounce(onClick = {
+                                    showOptionsSheet = false
+                                    if (availableGuideRooms.isNotEmpty()) {
+                                        showPlanGuidePicker = true
+                                    } else {
+                                        onAnchorPlaceRejected("Disegna prima una stanza (anche senza foto) per usarla come guida.")
+                                    }
+                                }),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (scan.planGuide != null) FromPlanCornerColor.copy(alpha = 0.14f) else palette.surfaceSoft,
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (scan.planGuide != null) FromPlanCornerColor else palette.hairline
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Outlined.Explore,
+                                        contentDescription = null,
+                                        tint = FromPlanCornerColor,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = if (scan.planGuide != null) "Pianta guida: ${scan.planGuide.sourceRoomName}" else "Usa una pianta come guida",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = palette.inkPrimary
+                                        )
+                                        Text(
+                                            text = "Allinea una stanza disegnata sul pavimento (90°, Dritto, Libero)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.inkSecondary
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (scan.planGuide != null) "Cambia" else "Scegli",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = FromPlanCornerColor,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
 
                     SpatialSegmentedControl(
                         options = listOf("ARCore", "Disegno Manuale"),
@@ -1807,6 +2094,81 @@ private fun LiveArCoreScannerContent(
                         }
                     }
                 }
+            )
+        }
+
+        // Tappa B Point #6: Discrepancy > 20 cm warning («pianta 4,05 · rilevata 2,31»)
+        scan.pendingWallDiscrepancy?.let { alert ->
+            AlertDialog(
+                onDismissRequest = onDismissWallDiscrepancy,
+                title = { Text("Scarto parete ${alert.wallIndex + 1} (> 20 cm)") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = alert.formattedComparisonIt,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFD97706)
+                        )
+                        Text(
+                            text = "Differenza ${PlanGuideAligner.formatSignedDiffComma(alert.diffMeters)}. " +
+                                "La misura vince sempre sulla pianta: vuoi rifare l'angolo o tenere la misura rilevata?"
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (!scan.isClosed && scan.corners.isNotEmpty()) {
+                                commandBus.requestUndoLastAnchor()
+                            }
+                            onUndo()
+                            onDismissWallDiscrepancy()
+                        }
+                    ) {
+                        Text("Rifai l'angolo")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissWallDiscrepancy) {
+                        Text("Tieni la misura")
+                    }
+                }
+            )
+        }
+
+        // Tappa B Point #2: Plan guide room & start/second corner picker
+        if (showPlanGuidePicker) {
+            PlanGuidePickerDialog(
+                rooms = availableGuideRooms,
+                unitSystem = state.unitSystem,
+                onDismiss = { showPlanGuidePicker = false },
+                onConfirm = { room, sIdx, secIdx ->
+                    commandBus.requestClearAnchors()
+                    if (onStartPlanGuide(room, sIdx, secIdx)) {
+                        showPlanGuidePicker = false
+                    }
+                }
+            )
+        }
+
+        // Tappa B Point #8: Live wall-by-wall comparison preview inside scanner
+        if (showLivePlanComparison && scan.planGuide != null) {
+            val rows = remember(scan.planGuide, scan.corners, scan.fromPlanCornerIndices, scan.isClosed) {
+                PlanGuideAligner.buildWallComparisonTable(
+                    orderedPlanCorners = scan.planGuide.orderedPlanCorners,
+                    measuredCorners = scan.corners,
+                    fromPlanCornerIndices = scan.fromPlanCornerIndices,
+                    isMeasuredClosed = scan.isClosed || scan.corners.size == scan.planGuide.orderedPlanCorners.size
+                )
+            }
+            PlanComparisonDialog(
+                summary = PlanComparisonSummary(
+                    roomName = scan.roomName,
+                    sourcePlanName = scan.planGuide.sourceRoomName,
+                    rows = rows
+                ),
+                onDismiss = { showLivePlanComparison = false }
             )
         }
 
@@ -2876,9 +3238,11 @@ private fun LiveScanMinimap(scan: ActiveScanState, unitSystem: UnitSystem) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val previewPt = scan.arPreviewSnap?.point
                 val autoPts = scan.arLive.autoDetectedCorners
+                val planPts = scan.arLive.alignedPlanCorners
                 val allPts = buildList {
                     addAll(scan.corners)
                     addAll(autoPts)
+                    addAll(planPts)
                     if (!scan.isClosed && previewPt != null) add(previewPt)
                 }
                 if (allPts.isEmpty()) return@Canvas
@@ -2891,6 +3255,29 @@ private fun LiveScanMinimap(scan: ActiveScanState, unitSystem: UnitSystem) {
                 val oy = size.height * 0.5f - b.centerY * scale
 
                 fun toPx(p: Point2D) = Offset(ox + p.x * scale, oy + p.y * scale)
+
+                // Dashed aligned reference plan outline on minimap
+                if (planPts.size >= 3) {
+                    val planPath = Path()
+                    planPts.forEachIndexed { idx, p ->
+                        val pt = toPx(p)
+                        if (idx == 0) planPath.moveTo(pt.x, pt.y) else planPath.lineTo(pt.x, pt.y)
+                    }
+                    planPath.close()
+                    drawPath(
+                        planPath,
+                        color = FromPlanCornerColor.copy(alpha = 0.85f),
+                        style = Stroke(width = 2.0f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f)))
+                    )
+                    scan.arLive.nextExpectedPlanCorner?.let { nextPt ->
+                        drawCircle(
+                            color = FromPlanCornerColor,
+                            radius = 4.5f,
+                            center = toPx(nextPt),
+                            style = Stroke(width = 1.8f)
+                        )
+                    }
+                }
 
                 // Translucent preview of auto-detected wall-wall corners
                 if (autoPts.size >= 2 && scan.corners.isEmpty()) {
@@ -2937,7 +3324,12 @@ private fun LiveScanMinimap(scan: ActiveScanState, unitSystem: UnitSystem) {
                     )
                 }
                 scan.corners.forEachIndexed { i, p ->
-                    drawCircle(color = if (i == 0) palette.sageGreen else palette.spatialBlue, radius = 4f, center = toPx(p))
+                    val dotColor = when {
+                        i in scan.fromPlanCornerIndices -> FromPlanCornerColor
+                        i == 0 -> palette.sageGreen
+                        else -> palette.spatialBlue
+                    }
+                    drawCircle(color = dotColor, radius = 4f, center = toPx(p))
                 }
             }
         }

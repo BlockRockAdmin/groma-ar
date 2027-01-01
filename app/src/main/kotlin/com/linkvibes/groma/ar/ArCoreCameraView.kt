@@ -32,6 +32,7 @@ import com.google.ar.core.Plane
 import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
+import com.linkvibes.groma.domain.geometry.PlanGuideAligner
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.Point2D
@@ -52,7 +53,8 @@ sealed interface ArAnchorCommand {
     data class PlaceAtExactPoint(
         val point: Point2D,
         val floorElevationY: Float? = null,
-        val closeAfter: Boolean = false
+        val closeAfter: Boolean = false,
+        val markFromPlan: Boolean = false
     ) : ArAnchorCommand
     data class TruncateAfter(val keepUpToIndex: Int) : ArAnchorCommand
     data class RealignAllAnchors(
@@ -84,9 +86,10 @@ class ArSessionCommandBus {
     fun requestPlaceExactAnchor(
         point: Point2D,
         floorElevationY: Float? = null,
-        closeAfter: Boolean = false
+        closeAfter: Boolean = false,
+        markFromPlan: Boolean = false
     ) {
-        queue.add(ArAnchorCommand.PlaceAtExactPoint(point, floorElevationY, closeAfter))
+        queue.add(ArAnchorCommand.PlaceAtExactPoint(point, floorElevationY, closeAfter, markFromPlan))
     }
 
     fun requestTruncateAfter(keepUpToIndex: Int) {
@@ -137,11 +140,13 @@ fun ArCoreCameraView(
     isPerimeterClosed: Boolean,
     guideMode: GuideMode,
     isRealigning: Boolean,
+    guidePlanCorners: List<Point2D>,
+    fromPlanCornerIndices: Set<Int>,
     onSessionStarted: (Long, Boolean, Boolean) -> Unit,
     onSessionClosed: (Long) -> Unit,
     onFrameState: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Unit,
-    onExactCornerAnchored: (Point2D, Float, Boolean) -> Unit,
+    onExactCornerAnchored: (Point2D, Float, Boolean, Boolean) -> Unit,
     onTruncatedAfterCorner: (Int) -> Unit,
     onAllAnchorsRealigned: (List<Point2D>, Float, Float) -> Unit,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
@@ -154,6 +159,8 @@ fun ArCoreCameraView(
     val latestIsClosed = rememberUpdatedState(isPerimeterClosed)
     val latestGuideMode = rememberUpdatedState(guideMode)
     val latestIsRealigning = rememberUpdatedState(isRealigning)
+    val latestGuidePlanCorners = rememberUpdatedState(guidePlanCorners)
+    val latestFromPlanCornerIndices = rememberUpdatedState(fromPlanCornerIndices)
     val latestOnStarted = rememberUpdatedState(onSessionStarted)
     val latestOnClosed = rememberUpdatedState(onSessionClosed)
     val latestOnFrame = rememberUpdatedState(onFrameState)
@@ -172,11 +179,13 @@ fun ArCoreCameraView(
             isPerimeterClosedProvider = { latestIsClosed.value },
             guideModeProvider = { latestGuideMode.value },
             isRealigningProvider = { latestIsRealigning.value },
+            guidePlanCornersProvider = { latestGuidePlanCorners.value },
+            fromPlanCornerIndicesProvider = { latestFromPlanCornerIndices.value },
             onSessionStarted = { id, depth, rawDepth -> latestOnStarted.value(id, depth, rawDepth) },
             onSessionClosed = { latestOnClosed.value(it) },
             onFrameState = { latestOnFrame.value(it) },
             onAnchorCornerAdded = { pt, elevY -> latestOnAdded.value(pt, elevY) },
-            onExactCornerAnchored = { pt, elevY, close -> latestOnExact.value(pt, elevY, close) },
+            onExactCornerAnchored = { pt, elevY, close, fromPlan -> latestOnExact.value(pt, elevY, close, fromPlan) },
             onTruncatedAfterCorner = { idx -> latestOnTruncated.value(idx) },
             onAllAnchorsRealigned = { pts, elevY, shiftM -> latestOnRealigned.value(pts, elevY, shiftM) },
             onAutoCornersApplied = { pts, elevY, closed -> latestOnAutoApplied.value(pts, elevY, closed) },
@@ -234,11 +243,13 @@ private class ArCoreGlController(
     private val isPerimeterClosedProvider: () -> Boolean,
     private val guideModeProvider: () -> GuideMode,
     private val isRealigningProvider: () -> Boolean,
+    private val guidePlanCornersProvider: () -> List<Point2D>,
+    private val fromPlanCornerIndicesProvider: () -> Set<Int>,
     private val onSessionStarted: (Long, Boolean, Boolean) -> Unit,
     private val onSessionClosed: (Long) -> Unit,
     private val onFrameState: (ArCoreLiveFrameState) -> Unit,
     private val onAnchorCornerAdded: (Point2D, Float) -> Unit,
-    private val onExactCornerAnchored: (Point2D, Float, Boolean) -> Unit,
+    private val onExactCornerAnchored: (Point2D, Float, Boolean, Boolean) -> Unit,
     private val onTruncatedAfterCorner: (Int) -> Unit,
     private val onAllAnchorsRealigned: (List<Point2D>, Float, Float) -> Unit,
     private val onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
@@ -718,7 +729,7 @@ private class ArCoreGlController(
                             val p = created.pose
                             val pt = Point2D(p.tx(), p.tz())
                             val y = p.ty()
-                            mainHandler.post { onExactCornerAnchored(pt, y, cmd.closeAfter) }
+                            mainHandler.post { onExactCornerAnchored(pt, y, cmd.closeAfter, cmd.markFromPlan) }
                         } else {
                             mainHandler.post {
                                 onAnchorPlaceRejected("Impossibile fissare l'ancoraggio in questo frame: riprova.")
@@ -1073,6 +1084,47 @@ private class ArCoreGlController(
             }
         }
 
+        // Tappa B: Least-squares rigid SE(2) plan-guide alignment using live-updated ARCore anchors.
+        // Works identically in 90°, Dritto, AND Libero. Strictly visual/advisory: never alters hits or anchors.
+        val guidePlanCorners = guidePlanCornersProvider()
+        val fromPlanIndices = fromPlanCornerIndicesProvider()
+        val planAlignment = if (guidePlanCorners.size >= 3 && updatedAnchorCorners.size >= 2) {
+            PlanGuideAligner.alignPlanToAnchors(
+                orderedPlanCorners = guidePlanCorners,
+                liveAnchors = updatedAnchorCorners,
+                fromPlanCornerIndices = fromPlanIndices
+            )
+        } else {
+            null
+        }
+        val alignedPlanCorners = planAlignment?.alignedPlanCorners.orEmpty()
+        val planClosedNow = isPerimeterClosedProvider()
+        val nextExpectedPlanCorner = if (!planClosedNow) planAlignment?.nextExpectedCorner else null
+        val nextExpectedPlanCornerIndex = if (!planClosedNow) planAlignment?.nextCornerIndex else null
+        val projectedPlanGuideSegments = mutableListOf<ProjectedSegment2D>()
+        var projectedNextPlanCorner: ProjectedCorner2D? = null
+        var projectedNextPlanVerticalBeacon: ProjectedSegment2D? = null
+        val planFloorY = lockedFloorY ?: effectiveFloorY
+        if (canProject && planFloorY != null && alignedPlanCorners.size >= 3) {
+            for (i in alignedPlanCorners.indices) {
+                val a = alignedPlanCorners[i]
+                val b = alignedPlanCorners[(i + 1) % alignedPlanCorners.size]
+                projectSegmentToScreen(
+                    a.x, planFloorY, a.y,
+                    b.x, planFloorY, b.y
+                )?.let { projectedPlanGuideSegments.add(it) }
+            }
+            if (nextExpectedPlanCorner != null && nextExpectedPlanCornerIndex != null) {
+                projectedNextPlanCorner = projectPointToScreen(
+                    nextExpectedPlanCorner.x, planFloorY, nextExpectedPlanCorner.y
+                )?.copy(cornerIndex = nextExpectedPlanCornerIndex)
+                projectedNextPlanVerticalBeacon = projectSegmentToScreen(
+                    nextExpectedPlanCorner.x, planFloorY, nextExpectedPlanCorner.y,
+                    nextExpectedPlanCorner.x, planFloorY + 1.50f, nextExpectedPlanCorner.y
+                )
+            }
+        }
+
         // Project real auto-detected wall baselines & wall-wall corners onto the floor plane
         val projectedAutoWalls = mutableListOf<ProjectedSegment2D>()
         val projectedAutoCorners = mutableListOf<ProjectedCorner2D>()
@@ -1116,6 +1168,12 @@ private class ArCoreGlController(
                 autoLoopClosed = autoDetection.isClosedLoop,
                 projectedAutoWalls = projectedAutoWalls,
                 projectedAutoCorners = projectedAutoCorners,
+                alignedPlanCorners = alignedPlanCorners,
+                projectedPlanGuideSegments = projectedPlanGuideSegments,
+                projectedNextPlanCorner = projectedNextPlanCorner,
+                projectedNextPlanVerticalBeacon = projectedNextPlanVerticalBeacon,
+                nextExpectedPlanCorner = nextExpectedPlanCorner,
+                nextExpectedPlanCornerIndex = nextExpectedPlanCornerIndex,
                 sessionError = null
             )
         )

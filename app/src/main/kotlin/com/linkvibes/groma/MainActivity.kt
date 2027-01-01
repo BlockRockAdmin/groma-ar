@@ -45,6 +45,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.linkvibes.groma.ar.ArCoreSupportStatus
 import com.linkvibes.groma.ui.components.ExportBottomSheet
 import com.linkvibes.groma.ui.components.FloatingGlassNavigationBar
+import com.linkvibes.groma.ui.components.PlanComparisonDialog
 import com.linkvibes.groma.ui.screens.ArScannerScreen
 import com.linkvibes.groma.ui.screens.FloorPlan2DScreen
 import com.linkvibes.groma.ui.screens.Model3DScreen
@@ -215,6 +216,9 @@ private fun RoomScanApp(
                     onToggleFloorPlanVisibility = viewModel::toggleFloorPlanOverlayVisibility,
                     onSetFloorPlanOpacity = viewModel::setFloorPlanOverlayOpacity,
                     onRemoveManualFloorPlan = viewModel::removeManualFloorPlanOverlay,
+                    onStartPlanGuide = viewModel::startPlanGuide,
+                    onClearPlanGuide = viewModel::clearPlanGuide,
+                    onDismissWallDiscrepancy = viewModel::dismissWallDiscrepancy,
                     onShowMessage = viewModel::showTransientMessage,
                     onSaveRoom = { override -> viewModel.saveScannedRoom(override) },
                     onExitArScanner = { viewModel.selectTab(AppTab.PROJECTS) }
@@ -295,6 +299,14 @@ private fun RoomScanApp(
             onExport = { format, onlyRoom ->
                 viewModel.exportAndShare(format, onlyRoom)
             }
+        )
+    }
+
+    // Tappa B Point #8: Wall-by-wall comparison table shown automatically after saving a plan-guided room
+    state.lastPlanComparison?.let { summary ->
+        PlanComparisonDialog(
+            summary = summary,
+            onDismiss = { viewModel.dismissPlanComparison() }
         )
     }
 }
