@@ -339,19 +339,27 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun moveRoomWallParallel(
-        roomId: String,
+        baseRoom: RoomModel,
         wallIndex: Int,
-        deltaWorld: Point2D
+        totalDeltaWorld: Point2D,
+        roundResult: Boolean
     ): Boolean {
         val project = _uiState.value.activeProject ?: return false
-        val room = project.rooms.firstOrNull { it.id == roomId } ?: return false
-        val updated = RoomGeometryEngine.moveWallParallel(room, wallIndex, deltaWorld)
-            ?: return false
-        applyRoomUpdateOptimistically(project.id, updated)
+        val updated = RoomGeometryEngine.moveWallParallel(
+            room = baseRoom,
+            wallIndex = wallIndex,
+            deltaWorld = totalDeltaWorld,
+            roundResult = roundResult
+        ) ?: return false
+        applyRoomUpdateOptimistically(project.id, updated, persist = roundResult)
         return true
     }
 
-    private fun applyRoomUpdateOptimistically(projectId: String, updatedRoom: RoomModel) {
+    private fun applyRoomUpdateOptimistically(
+        projectId: String,
+        updatedRoom: RoomModel,
+        persist: Boolean = true
+    ) {
         _uiState.update { state ->
             state.copy(
                 projects = state.projects.map { proj ->
@@ -363,8 +371,10 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                 }
             )
         }
-        viewModelScope.launch {
-            repository.updateRoomInProject(projectId, updatedRoom)
+        if (persist) {
+            viewModelScope.launch {
+                repository.updateRoomInProject(projectId, updatedRoom)
+            }
         }
     }
 
@@ -965,10 +975,9 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             }
             return false
         }
-        val bounds = RoomGeometryEngine.computeBounds(s.corners)
-        val normalized = s.corners.map {
-            RoomGeometryEngine.roundToCm(Point2D(it.x - bounds.minX, it.y - bounds.minY))
-        }
+        // Rotate saved room so wall 0 lies parallel to the X/Y axes (keeps blueprint straight
+        // and ensures 2D X/Y 90° corner snapping works seamlessly on ARCore scans too).
+        val normalized = RoomGeometryEngine.alignRoomToFirstWallAxes(s.corners)
         val isRealArScan = s.mode == ScannerMode.ARCORE &&
             s.arCornerCount >= 3 &&
             s.arCornerCount == s.corners.size

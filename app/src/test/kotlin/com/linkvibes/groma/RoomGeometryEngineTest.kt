@@ -289,4 +289,111 @@ class RoomGeometryEngineTest {
         val squared = RoomGeometryEngine.squareUpRoomTo90(skewedRect)
         assertAllCornersAre90Degrees(squared.corners, "Squared rectangle")
     }
+
+    @Test
+    fun moveWallParallel_rotated9DegRectangle_70cmIn60Steps_preservesFullShiftAndParallelism() {
+        val rad = Math.toRadians(9.0)
+        val cos9 = kotlin.math.cos(rad).toFloat()
+        val sin9 = kotlin.math.sin(rad).toFloat()
+        fun rot(x: Float, y: Float) = Point2D(x * cos9 - y * sin9, x * sin9 + y * cos9)
+
+        // 4.00 m x 3.00 m rectangle rotated by 9°
+        val startRoom = RoomModel(
+            name = "Rettangolo 9°",
+            corners = listOf(rot(0f, 0f), rot(4f, 0f), rot(4f, 3f), rot(0f, 3f))
+        )
+
+        // Outward normal of wall 0 (rot(0,0) -> rot(4,0)): wall dir = (cos9, sin9), outward normal = (sin9, -cos9)
+        val totalShiftMeters = 0.70f
+        val steps = 60
+        val stepDx = (sin9 * totalShiftMeters) / steps
+        val stepDy = (-cos9 * totalShiftMeters) / steps
+
+        var cumulativeX = 0f
+        var cumulativeY = 0f
+        var liveRoom: RoomModel? = startRoom
+        for (step in 1..steps) {
+            cumulativeX += stepDx
+            cumulativeY += stepDy
+            liveRoom = RoomGeometryEngine.moveWallParallel(
+                room = startRoom,
+                wallIndex = 0,
+                deltaWorld = Point2D(cumulativeX, cumulativeY),
+                roundResult = false
+            )
+            assertTrue("Step $step failed", liveRoom != null)
+        }
+        // Round to centimeters ONCE on drag end
+        val finalRoom = RoomGeometryEngine.moveWallParallel(
+            room = startRoom,
+            wallIndex = 0,
+            deltaWorld = Point2D(cumulativeX, cumulativeY),
+            roundResult = true
+        )
+        assertTrue(finalRoom != null)
+        val lengths = RoomGeometryEngine.wallLengths(finalRoom!!.corners, closed = true)
+        assertEquals("Wall 0 length unchanged", 4.00f, lengths[0], 0.02f)
+        assertEquals("Adjacent wall 1 must grow by exact 70 cm", 3.70f, lengths[1], 0.02f)
+        assertEquals("Opposite wall 2 length unchanged", 4.00f, lengths[2], 0.02f)
+        assertEquals("Adjacent wall 3 must grow by exact 70 cm", 3.70f, lengths[3], 0.02f)
+        assertEquals("Area must grow from 12.0 to 14.8 m²", 14.80f, RoomGeometryEngine.polygonArea(finalRoom.corners), 0.10f)
+        assertAllCornersAre90Degrees(finalRoom.corners, "Rotated 9° wall dragged 70cm in 60 steps")
+
+        // Verify wall 0 stayed parallel to its initial 9° direction
+        val wDx = finalRoom.corners[1].x - finalRoom.corners[0].x
+        val wDy = finalRoom.corners[1].y - finalRoom.corners[0].y
+        val wLen = kotlin.math.hypot(wDx, wDy)
+        val cross = kotlin.math.abs((wDx / wLen) * sin9 - (wDy / wLen) * cos9)
+        assertTrue("Wall 0 must stay parallel to 9° orientation (cross=$cross)", cross < 0.01f)
+    }
+
+    @Test
+    fun alignRoomToFirstWallAxes_straightensArRotatedRoomsForXySnapping() {
+        fun rotateCorners(pts: List<Point2D>, deg: Double, tx: Float, ty: Float): List<Point2D> {
+            val rad = Math.toRadians(deg)
+            val c = kotlin.math.cos(rad).toFloat()
+            val s = kotlin.math.sin(rad).toFloat()
+            return pts.map { p -> Point2D(p.x * c - p.y * s + tx, p.x * s + p.y * c + ty) }
+        }
+
+        val baseRect = listOf(Point2D(0f, 0f), Point2D(4f, 0f), Point2D(4f, 3f), Point2D(0f, 3f))
+        for (deg in listOf(9.0, 37.0, 128.0, -22.0)) {
+            val tilted = rotateCorners(baseRect, deg, tx = -1.73f, ty = 2.41f)
+            val aligned = RoomGeometryEngine.alignRoomToFirstWallAxes(tilted)
+            val b = RoomGeometryEngine.computeBounds(aligned)
+            assertEquals("minX normalized ($deg°)", 0f, b.minX, 0.01f)
+            assertEquals("minY normalized ($deg°)", 0f, b.minY, 0.01f)
+            val w0Dx = kotlin.math.abs(aligned[1].x - aligned[0].x)
+            val w0Dy = kotlin.math.abs(aligned[1].y - aligned[0].y)
+            assertTrue(
+                "First wall must be parallel to X or Y axis ($deg°): dx=$w0Dx dy=$w0Dy",
+                w0Dx < 0.01f || w0Dy < 0.01f
+            )
+            assertEquals("Area preserved ($deg°)", 12.0f, RoomGeometryEngine.polygonArea(aligned), 0.08f)
+            assertAllCornersAre90Degrees(aligned, "Axis-aligned rectangle ($deg°)")
+
+            // Verify 2D X/Y 90° corner snapping now works directly on the saved room
+            val savedRoom = RoomModel(name = "AR $deg", corners = aligned)
+            val c2 = savedRoom.corners[2]
+            val snapped = RoomGeometryEngine.moveRoomCorner(
+                room = savedRoom,
+                cornerIndex = 2,
+                newWorldPos = Point2D(c2.x + 0.06f, c2.y + 0.05f),
+                snapToNeighbors = true
+            )
+            assertTrue(snapped != null)
+            assertEquals(c2.x, snapped!!.corners[2].x, 0.01f)
+            assertEquals(c2.y, snapped.corners[2].y, 0.01f)
+        }
+
+        // L-shape rotated by 23°
+        val baseL = listOf(
+            Point2D(0f, 0f), Point2D(5f, 0f), Point2D(5f, 2f),
+            Point2D(3f, 2f), Point2D(3f, 4f), Point2D(0f, 4f)
+        )
+        val alignedL = RoomGeometryEngine.alignRoomToFirstWallAxes(rotateCorners(baseL, 23.0, 0.8f, -3.2f))
+        assertEquals(16.0f, RoomGeometryEngine.polygonArea(alignedL), 0.08f)
+        assertAllCornersAre90Degrees(alignedL, "Axis-aligned L-shape (23°)")
+        assertTrue(kotlin.math.abs(alignedL[1].y - alignedL[0].y) < 0.01f)
+    }
 }

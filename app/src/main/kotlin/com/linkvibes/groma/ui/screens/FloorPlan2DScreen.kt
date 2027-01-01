@@ -98,7 +98,7 @@ fun FloorPlan2DScreen(
     onUpdateWallLength: (String, Int, Float) -> Unit,
     onBeginRoomEdit: (String) -> Unit,
     onMoveRoomCorner: (String, Int, Point2D, Boolean) -> Boolean,
-    onMoveRoomWallParallel: (String, Int, Point2D) -> Boolean,
+    onMoveRoomWallParallel: (RoomModel, Int, Point2D, Boolean) -> Boolean,
     onRemoveRoomCorner: (String, Int) -> Unit,
     onInsertCornerOnWall: (String, Int) -> Unit,
     onSquareUpRoom: (String) -> Unit,
@@ -304,10 +304,16 @@ fun FloorPlan2DScreen(
                         if (editCornersMode) {
                             var activeDragScale = 1f
                             var activeDragWorld = Point2D(0f, 0f)
+                            var dragStartRoom: RoomModel? = null
+                            var cumulativeWallDelta = Point2D(0f, 0f)
+                            var lastValidWallDelta = Point2D(0f, 0f)
                             var hasPushedUndoSnapshot = false
                             detectDragGestures(
                                 onDragStart = { startOffset ->
                                     hasPushedUndoSnapshot = false
+                                    dragStartRoom = null
+                                    cumulativeWallDelta = Point2D(0f, 0f)
+                                    lastValidWallDelta = Point2D(0f, 0f)
                                     val room = latestSelectedRoom ?: return@detectDragGestures
                                     val currentRooms = latestRooms
                                     if (currentRooms.isEmpty()) return@detectDragGestures
@@ -360,6 +366,7 @@ fun FloorPlan2DScreen(
                                             draggingCornerIdx = -1
                                             draggingWallIdx = bestWallIdx
                                             selectedWallIdx = bestWallIdx
+                                            dragStartRoom = room
                                             frozenDragBounds = bounds
                                             activeDragScale = scale
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -387,31 +394,59 @@ fun FloorPlan2DScreen(
                                         if (onMoveRoomCorner(room.id, cIdx, nextWorld, latestSnapOnDrag)) {
                                             activeDragWorld = nextWorld
                                         }
-                                    } else if (wIdx >= 0 && room != null) {
+                                    } else if (wIdx >= 0 && dragStartRoom != null) {
+                                        val baseRoom = dragStartRoom!!
                                         change.consume()
                                         if (!hasPushedUndoSnapshot) {
-                                            onBeginRoomEdit(room.id)
+                                            onBeginRoomEdit(baseRoom.id)
                                             hasPushedUndoSnapshot = true
                                         }
-                                        val deltaWorld = Point2D(
-                                            dragAmount.x / activeDragScale,
-                                            dragAmount.y / activeDragScale
+                                        cumulativeWallDelta = Point2D(
+                                            cumulativeWallDelta.x + dragAmount.x / activeDragScale,
+                                            cumulativeWallDelta.y + dragAmount.y / activeDragScale
                                         )
-                                        onMoveRoomWallParallel(room.id, wIdx, deltaWorld)
+                                        // Apply TOTAL delta to initial room without cm rounding during drag
+                                        if (onMoveRoomWallParallel(baseRoom, wIdx, cumulativeWallDelta, false)) {
+                                            lastValidWallDelta = cumulativeWallDelta
+                                        }
                                     } else {
                                         targetPanX += dragAmount.x
                                         targetPanY += dragAmount.y
                                     }
                                 },
                                 onDragEnd = {
+                                    val wIdx = draggingWallIdx
+                                    val base = dragStartRoom
+                                    if (wIdx >= 0 && base != null && (lastValidWallDelta.x != 0f || lastValidWallDelta.y != 0f)) {
+                                        // Round to centimeters & persist ONCE when drag ends
+                                        if (!onMoveRoomWallParallel(base, wIdx, lastValidWallDelta, true)) {
+                                            onMoveRoomWallParallel(
+                                                base,
+                                                wIdx,
+                                                Point2D(lastValidWallDelta.x * 0.98f, lastValidWallDelta.y * 0.98f),
+                                                true
+                                            )
+                                        }
+                                    }
                                     draggingCornerIdx = -1
                                     draggingWallIdx = -1
+                                    dragStartRoom = null
+                                    cumulativeWallDelta = Point2D(0f, 0f)
+                                    lastValidWallDelta = Point2D(0f, 0f)
                                     frozenDragBounds = null
                                     hasPushedUndoSnapshot = false
                                 },
                                 onDragCancel = {
+                                    val wIdx = draggingWallIdx
+                                    val base = dragStartRoom
+                                    if (wIdx >= 0 && base != null && (lastValidWallDelta.x != 0f || lastValidWallDelta.y != 0f)) {
+                                        onMoveRoomWallParallel(base, wIdx, lastValidWallDelta, true)
+                                    }
                                     draggingCornerIdx = -1
                                     draggingWallIdx = -1
+                                    dragStartRoom = null
+                                    cumulativeWallDelta = Point2D(0f, 0f)
+                                    lastValidWallDelta = Point2D(0f, 0f)
                                     frozenDragBounds = null
                                     hasPushedUndoSnapshot = false
                                 }
@@ -617,7 +652,7 @@ fun FloorPlan2DScreen(
                             ) {
                                 Icon(Icons.Outlined.Add, contentDescription = null, tint = palette.inkPrimary, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("+ Angolo", style = MaterialTheme.typography.labelSmall, color = palette.inkPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text("Angolo", style = MaterialTheme.typography.labelSmall, color = palette.inkPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
                         Surface(

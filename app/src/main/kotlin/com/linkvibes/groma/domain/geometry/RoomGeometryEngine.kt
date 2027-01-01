@@ -281,6 +281,45 @@ object RoomGeometryEngine {
         )
 
     /**
+     * Rotates [corners] rigidly around the 1st corner so the first wall (`corners[0] -> corners[1]`)
+     * becomes strictly parallel to the nearest cardinal axis (X or Y, rotating at most ±45°), then
+     * translates the bounding box to (0, 0) and rounds to centimeters.
+     * Ensures saved ARCore rooms render straight on the blueprint and work with X/Y 90° snapping.
+     */
+    fun alignRoomToFirstWallAxes(corners: List<Point2D>): List<Point2D> {
+        if (corners.size < 2) return corners
+        val c0 = corners[0]
+        val c1 = corners[1]
+        val dx = (c1.x - c0.x).toDouble()
+        val dy = (c1.y - c0.y).toDouble()
+        val len = hypot(dx, dy)
+        val aligned = if (len >= 1e-4) {
+            val angleRad = atan2(dy, dx)
+            val halfPi = PI * 0.5
+            val nearestAxisRad = (angleRad / halfPi).roundToInt() * halfPi
+            val deltaRot = nearestAxisRad - angleRad
+            val cosR = cos(deltaRot)
+            val sinR = sin(deltaRot)
+            corners.map { p ->
+                val px = (p.x - c0.x).toDouble()
+                val py = (p.y - c0.y).toDouble()
+                val rx = px * cosR - py * sinR
+                val ry = px * sinR + py * cosR
+                Point2D(
+                    x = if (abs(rx) < 1e-5) 0f else rx.toFloat(),
+                    y = if (abs(ry) < 1e-5) 0f else ry.toFloat()
+                )
+            }
+        } else {
+            corners
+        }
+        val bounds = computeBounds(aligned)
+        return aligned.map { p ->
+            roundToCm(Point2D(p.x - bounds.minX, p.y - bounds.minY))
+        }
+    }
+
+    /**
      * Adjusts the length of wall [wallIndex] cleanly by shifting endpoint (wallIndex + 1) along the
      * wall vector. For any polygon with n >= 4 (rectangles, L-shapes, U-shapes), if the following
      * wall (endIdx -> nextIdx) is perpendicular to wall [wallIndex], also shifts nextIdx by the
@@ -345,13 +384,14 @@ object RoomGeometryEngine {
     /**
      * Translates wall [wallIndex] strictly along its normal so the wall stays parallel to its
      * original direction (preserving 90° angles with perpendicular adjacent walls on rectangles,
-     * L-shapes, and U-shapes). Rejects moves that flip adjacent walls or polygon winding, shrink
-     * any wall below 0.30 m, or self-intersect.
+     * L-shapes, and U-shapes). Pass [roundResult] = false while dragging from the initial room
+     * snapshot so sub-centimeter motions never get quantized away, and true once on drag end.
      */
     fun moveWallParallel(
         room: RoomModel,
         wallIndex: Int,
-        deltaWorld: Point2D
+        deltaWorld: Point2D,
+        roundResult: Boolean = true
     ): RoomModel? {
         val n = room.corners.size
         if (n < 3 || wallIndex !in room.corners.indices) return null
@@ -370,8 +410,10 @@ object RoomGeometryEngine {
         val dy = ny * shift
 
         val updated = room.corners.toMutableList()
-        updated[i0] = roundToCm(Point2D(a.x + dx, a.y + dy))
-        updated[i1] = roundToCm(Point2D(b.x + dx, b.y + dy))
+        val movedA = Point2D(a.x + dx, a.y + dy)
+        val movedB = Point2D(b.x + dx, b.y + dy)
+        updated[i0] = if (roundResult) roundToCm(movedA) else movedA
+        updated[i1] = if (roundResult) roundToCm(movedB) else movedB
 
         // Prevent pushing a wall completely past an opposite wall (which would invert winding
         // or reverse the direction of adjacent walls without crossing edges)
