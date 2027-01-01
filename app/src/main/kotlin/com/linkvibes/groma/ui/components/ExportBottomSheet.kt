@@ -1,4 +1,4 @@
-package com.alessandro.roomscanpro.ui.components
+package com.linkvibes.groma.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -31,9 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import com.alessandro.roomscanpro.data.ExportFormat
-import com.alessandro.roomscanpro.data.ExportResult
-import com.alessandro.roomscanpro.ui.theme.SpatialColors
+import com.linkvibes.groma.data.ExportFormat
+import com.linkvibes.groma.data.ExportResult
+import com.linkvibes.groma.ui.theme.SpatialColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

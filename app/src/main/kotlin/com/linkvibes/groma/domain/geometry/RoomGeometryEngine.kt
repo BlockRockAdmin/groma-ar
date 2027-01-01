@@ -1,14 +1,14 @@
-package com.alessandro.roomscanpro.domain.geometry
+package com.linkvibes.groma.domain.geometry
 
-import com.alessandro.roomscanpro.domain.model.Bounds2D
-import com.alessandro.roomscanpro.domain.model.HouseMetrics
-import com.alessandro.roomscanpro.domain.model.HouseProject
-import com.alessandro.roomscanpro.domain.model.OpeningType
-import com.alessandro.roomscanpro.domain.model.Point2D
-import com.alessandro.roomscanpro.domain.model.RoomMetrics
-import com.alessandro.roomscanpro.domain.model.RoomModel
-import com.alessandro.roomscanpro.domain.model.SnapResult
-import com.alessandro.roomscanpro.domain.model.UnitSystem
+import com.linkvibes.groma.domain.model.Bounds2D
+import com.linkvibes.groma.domain.model.HouseMetrics
+import com.linkvibes.groma.domain.model.HouseProject
+import com.linkvibes.groma.domain.model.OpeningType
+import com.linkvibes.groma.domain.model.Point2D
+import com.linkvibes.groma.domain.model.RoomMetrics
+import com.linkvibes.groma.domain.model.RoomModel
+import com.linkvibes.groma.domain.model.SnapResult
+import com.linkvibes.groma.domain.model.UnitSystem
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs

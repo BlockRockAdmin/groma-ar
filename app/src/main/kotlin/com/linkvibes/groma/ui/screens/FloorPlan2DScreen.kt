@@ -1,4 +1,4 @@
-package com.alessandro.roomscanpro.ui.screens
+package com.linkvibes.groma.ui.screens
 
 import android.graphics.Paint
 import androidx.compose.animation.core.Spring
@@ -55,16 +55,16 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.alessandro.roomscanpro.domain.geometry.RoomGeometryEngine
-import com.alessandro.roomscanpro.domain.model.OpeningType
-import com.alessandro.roomscanpro.domain.model.Point2D
-import com.alessandro.roomscanpro.domain.model.RoomModel
-import com.alessandro.roomscanpro.domain.model.UnitSystem
-import com.alessandro.roomscanpro.ui.components.SpatialSegmentedControl
-import com.alessandro.roomscanpro.ui.components.rememberSpringEntranceProgress
-import com.alessandro.roomscanpro.ui.components.springBounce
-import com.alessandro.roomscanpro.ui.theme.SpatialColors
-import com.alessandro.roomscanpro.ui.viewmodel.RoomScanUiState
+import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
+import com.linkvibes.groma.domain.model.OpeningType
+import com.linkvibes.groma.domain.model.Point2D
+import com.linkvibes.groma.domain.model.RoomModel
+import com.linkvibes.groma.domain.model.UnitSystem
+import com.linkvibes.groma.ui.components.SpatialSegmentedControl
+import com.linkvibes.groma.ui.components.rememberSpringEntranceProgress
+import com.linkvibes.groma.ui.components.springBounce
+import com.linkvibes.groma.ui.theme.SpatialColors
+import com.linkvibes.groma.ui.viewmodel.RoomScanUiState
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos

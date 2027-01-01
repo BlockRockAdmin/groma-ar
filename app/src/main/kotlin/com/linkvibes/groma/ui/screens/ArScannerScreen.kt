@@ -1,4 +1,4 @@
-package com.alessandro.roomscanpro.ui.screens
+package com.linkvibes.groma.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -81,16 +81,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.alessandro.roomscanpro.domain.geometry.RoomGeometryEngine
-import com.alessandro.roomscanpro.domain.model.OpeningType
-import com.alessandro.roomscanpro.domain.model.Point2D
-import com.alessandro.roomscanpro.domain.model.UnitSystem
-import com.alessandro.roomscanpro.ui.components.SpatialSegmentedControl
-import com.alessandro.roomscanpro.ui.components.springBounce
-import com.alessandro.roomscanpro.ui.theme.SpatialColors
-import com.alessandro.roomscanpro.ui.viewmodel.ActiveScanState
-import com.alessandro.roomscanpro.ui.viewmodel.RoomScanUiState
-import com.alessandro.roomscanpro.ui.viewmodel.ScannerBackgroundMode
+import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
+import com.linkvibes.groma.domain.model.OpeningType
+import com.linkvibes.groma.domain.model.Point2D
+import com.linkvibes.groma.domain.model.UnitSystem
+import com.linkvibes.groma.ui.components.SpatialSegmentedControl
+import com.linkvibes.groma.ui.components.springBounce
+import com.linkvibes.groma.ui.theme.SpatialColors
+import com.linkvibes.groma.ui.viewmodel.ActiveScanState
+import com.linkvibes.groma.ui.viewmodel.RoomScanUiState
+import com.linkvibes.groma.ui.viewmodel.ScannerBackgroundMode
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin

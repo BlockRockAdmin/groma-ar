@@ -1,4 +1,4 @@
-package com.alessandro.roomscanpro.ar
+package com.linkvibes.groma.ar
 
 import android.content.Context
 import android.content.pm.PackageManager

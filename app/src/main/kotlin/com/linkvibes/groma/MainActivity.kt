@@ -1,4 +1,4 @@
-package com.alessandro.roomscanpro
+package com.linkvibes.groma
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -38,16 +38,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.alessandro.roomscanpro.ui.components.ExportBottomSheet
-import com.alessandro.roomscanpro.ui.components.FloatingGlassNavigationBar
-import com.alessandro.roomscanpro.ui.screens.ArScannerScreen
-import com.alessandro.roomscanpro.ui.screens.FloorPlan2DScreen
-import com.alessandro.roomscanpro.ui.screens.Model3DScreen
-import com.alessandro.roomscanpro.ui.screens.ProjectsScreen
-import com.alessandro.roomscanpro.ui.theme.RoomScanProTheme
-import com.alessandro.roomscanpro.ui.theme.SpatialColors
-import com.alessandro.roomscanpro.ui.viewmodel.AppTab
-import com.alessandro.roomscanpro.ui.viewmodel.RoomScanViewModel
+import com.linkvibes.groma.ui.components.ExportBottomSheet
+import com.linkvibes.groma.ui.components.FloatingGlassNavigationBar
+import com.linkvibes.groma.ui.screens.ArScannerScreen
+import com.linkvibes.groma.ui.screens.FloorPlan2DScreen
+import com.linkvibes.groma.ui.screens.Model3DScreen
+import com.linkvibes.groma.ui.screens.ProjectsScreen
+import com.linkvibes.groma.ui.theme.RoomScanProTheme
+import com.linkvibes.groma.ui.theme.SpatialColors
+import com.linkvibes.groma.ui.viewmodel.AppTab
+import com.linkvibes.groma.ui.viewmodel.RoomScanViewModel
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {

@@ -1,4 +1,4 @@
-package com.alessandro.roomscanpro.domain.model
+package com.linkvibes.groma.domain.model
 
 import kotlinx.serialization.Serializable
 import java.util.UUID

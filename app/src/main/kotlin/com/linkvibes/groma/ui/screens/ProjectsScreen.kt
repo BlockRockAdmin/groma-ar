@@ -1,4 +1,4 @@
-package com.alessandro.roomscanpro.ui.screens
+package com.linkvibes.groma.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -59,16 +59,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.alessandro.roomscanpro.domain.geometry.RoomGeometryEngine
-import com.alessandro.roomscanpro.domain.model.HouseProject
-import com.alessandro.roomscanpro.domain.model.RoomModel
-import com.alessandro.roomscanpro.domain.model.UnitSystem
-import com.alessandro.roomscanpro.ui.components.AnimatedMetricText
-import com.alessandro.roomscanpro.ui.components.StaggeredSpringEntrance
-import com.alessandro.roomscanpro.ui.components.springBounce
-import com.alessandro.roomscanpro.ui.theme.SpatialColors
-import com.alessandro.roomscanpro.ui.viewmodel.AppTab
-import com.alessandro.roomscanpro.ui.viewmodel.RoomScanUiState
+import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
+import com.linkvibes.groma.domain.model.HouseProject
+import com.linkvibes.groma.domain.model.RoomModel
+import com.linkvibes.groma.domain.model.UnitSystem
+import com.linkvibes.groma.ui.components.AnimatedMetricText
+import com.linkvibes.groma.ui.components.StaggeredSpringEntrance
+import com.linkvibes.groma.ui.components.springBounce
+import com.linkvibes.groma.ui.theme.SpatialColors
+import com.linkvibes.groma.ui.viewmodel.AppTab
+import com.linkvibes.groma.ui.viewmodel.RoomScanUiState
 
 @Composable
 fun ProjectsScreen(

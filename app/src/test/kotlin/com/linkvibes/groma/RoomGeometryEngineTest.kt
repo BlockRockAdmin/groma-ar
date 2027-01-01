@@ -1,13 +1,13 @@
-package com.alessandro.roomscanpro
+package com.linkvibes.groma
 
-import com.alessandro.roomscanpro.data.ProjectRepository
-import com.alessandro.roomscanpro.domain.geometry.RoomGeometryEngine
-import com.alessandro.roomscanpro.domain.geometry.RoomMeshBuilder
-import com.alessandro.roomscanpro.domain.model.Opening
-import com.alessandro.roomscanpro.domain.model.OpeningType
-import com.alessandro.roomscanpro.domain.model.Point2D
-import com.alessandro.roomscanpro.domain.model.RoomModel
-import com.alessandro.roomscanpro.domain.model.UnitSystem
+import com.linkvibes.groma.data.ProjectRepository
+import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
+import com.linkvibes.groma.domain.geometry.RoomMeshBuilder
+import com.linkvibes.groma.domain.model.Opening
+import com.linkvibes.groma.domain.model.OpeningType
+import com.linkvibes.groma.domain.model.Point2D
+import com.linkvibes.groma.domain.model.RoomModel
+import com.linkvibes.groma.domain.model.UnitSystem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

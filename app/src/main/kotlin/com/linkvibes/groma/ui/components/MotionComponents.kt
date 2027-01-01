@@ -1,4 +1,4 @@
-package com.alessandro.roomscanpro.ui.components
+package com.linkvibes.groma.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -62,8 +62,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.alessandro.roomscanpro.ui.theme.SpatialColors
-import com.alessandro.roomscanpro.ui.viewmodel.AppTab
+import com.linkvibes.groma.ui.theme.SpatialColors
+import com.linkvibes.groma.ui.viewmodel.AppTab
 import kotlinx.coroutines.delay
 import java.util.Locale
 

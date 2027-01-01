@@ -1,6 +1,6 @@
-package com.alessandro.roomscanpro.ar
+package com.linkvibes.groma.ar
 
-import com.alessandro.roomscanpro.domain.model.Point2D
+import com.linkvibes.groma.domain.model.Point2D
 import com.google.ar.core.Frame
 import com.google.ar.core.Plane
 import com.google.ar.core.TrackingState

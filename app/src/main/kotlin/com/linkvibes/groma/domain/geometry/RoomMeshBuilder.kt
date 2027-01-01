@@ -1,12 +1,12 @@
-package com.alessandro.roomscanpro.domain.geometry
+package com.linkvibes.groma.domain.geometry
 
-import com.alessandro.roomscanpro.domain.model.HouseProject
-import com.alessandro.roomscanpro.domain.model.Opening
-import com.alessandro.roomscanpro.domain.model.OpeningType
-import com.alessandro.roomscanpro.domain.model.Point2D
-import com.alessandro.roomscanpro.domain.model.Point3D
-import com.alessandro.roomscanpro.domain.model.RoomModel
-import com.alessandro.roomscanpro.domain.model.UnitSystem
+import com.linkvibes.groma.domain.model.HouseProject
+import com.linkvibes.groma.domain.model.Opening
+import com.linkvibes.groma.domain.model.OpeningType
+import com.linkvibes.groma.domain.model.Point2D
+import com.linkvibes.groma.domain.model.Point3D
+import com.linkvibes.groma.domain.model.RoomModel
+import com.linkvibes.groma.domain.model.UnitSystem
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
@@ -242,7 +242,7 @@ object RoomMeshBuilder {
     fun exportToObj(project: HouseProject, onlyRoomId: String? = null): String {
         val rooms = if (onlyRoomId != null) project.rooms.filter { it.id == onlyRoomId } else project.rooms
         val sb = StringBuilder()
-        sb.appendLine("# RoomScan Pro - Wavefront 3D Architectural Mesh (.OBJ)")
+        sb.appendLine("# Groma - Wavefront 3D Architectural Mesh (.OBJ)")
         sb.appendLine("# Project: ${project.name}")
         sb.appendLine("# Units: Meters (Right-Handed Y-Up)")
         sb.appendLine()
@@ -380,7 +380,7 @@ object RoomMeshBuilder {
         // Title block at bottom
         val footerY = svgH - 22
         sb.appendLine("""  <text x="24" y="$footerY" fill="#E2E8F0" font-family="sans-serif" font-size="14" font-weight="bold">${escapeXml(project.name)} — ${RoomGeometryEngine.formatArea(metrics.totalFloorAreaSqm, unitSystem)} (${metrics.roomCount} stanze)</text>""")
-        sb.appendLine("""  <text x="${svgW - 24}" y="$footerY" fill="#64748B" font-family="sans-serif" font-size="11" text-anchor="end">RoomScan Pro CAD Blueprint</text>""")
+        sb.appendLine("""  <text x="${svgW - 24}" y="$footerY" fill="#64748B" font-family="sans-serif" font-size="11" text-anchor="end">Groma CAD Blueprint</text>""")
         sb.appendLine("</svg>")
         return sb.toString()
     }
@@ -389,7 +389,7 @@ object RoomMeshBuilder {
         val house = RoomGeometryEngine.computeHouseMetrics(project)
         val sb = StringBuilder()
         sb.appendLine("==================================================")
-        sb.appendLine("ROOMSCAN PRO — RILIEVO PLANIMETRICO & COMPUTO")
+        sb.appendLine("GROMA — RILIEVO PLANIMETRICO & COMPUTO")
         sb.appendLine("==================================================")
         sb.appendLine("Progetto: ${project.name}")
         sb.appendLine("Note: ${project.subtitle}")

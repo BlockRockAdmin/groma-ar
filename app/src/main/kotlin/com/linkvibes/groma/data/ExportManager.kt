@@ -1,9 +1,9 @@
-package com.alessandro.roomscanpro.data
+package com.linkvibes.groma.data
 
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
-import com.alessandro.roomscanpro.BuildConfig
+import com.linkvibes.groma.BuildConfig
 import java.io.File
 
 enum class ExportFormat(
@@ -37,7 +37,7 @@ object ExportManager {
             .lowercase()
             .replace(Regex("[^a-z0-9]+"), "_")
             .trim('_')
-            .ifBlank { "roomscan" }
+            .ifBlank { "groma" }
         val file = File(dir, "${safeBase}.${format.extension}")
         file.writeText(content)
         return ExportResult(
@@ -56,7 +56,7 @@ object ExportManager {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = result.format.mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "RoomScan Pro — ${result.file.name}")
+            putExtra(Intent.EXTRA_SUBJECT, "Groma — ${result.file.name}")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(intent, "Condividi ${result.format.titleIt}")

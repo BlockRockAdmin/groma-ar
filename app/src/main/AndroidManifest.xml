@@ -17,7 +17,7 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.RoomScanPro">
+        android:theme="@style/Theme.Groma">
 
         <!-- Optional ARCore: enables full ARCore Plane + Depth scanning where installed,
              and falls back cleanly to CameraX/Virtual LiDAR Studio elsewhere -->
@@ -30,7 +30,7 @@
             android:exported="true"
             android:screenOrientation="unspecified"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
-            android:theme="@style/Theme.RoomScanPro">
+            android:theme="@style/Theme.Groma">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -1,15 +1,15 @@
-package com.alessandro.roomscanpro.data
+package com.linkvibes.groma.data
 
 import android.content.Context
-import com.alessandro.roomscanpro.domain.geometry.RoomGeometryEngine
-import com.alessandro.roomscanpro.domain.model.FurnitureItem
-import com.alessandro.roomscanpro.domain.model.FurnitureType
-import com.alessandro.roomscanpro.domain.model.HouseProject
-import com.alessandro.roomscanpro.domain.model.Opening
-import com.alessandro.roomscanpro.domain.model.OpeningType
-import com.alessandro.roomscanpro.domain.model.Point2D
-import com.alessandro.roomscanpro.domain.model.RoomCategory
-import com.alessandro.roomscanpro.domain.model.RoomModel
+import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
+import com.linkvibes.groma.domain.model.FurnitureItem
+import com.linkvibes.groma.domain.model.FurnitureType
+import com.linkvibes.groma.domain.model.HouseProject
+import com.linkvibes.groma.domain.model.Opening
+import com.linkvibes.groma.domain.model.OpeningType
+import com.linkvibes.groma.domain.model.Point2D
+import com.linkvibes.groma.domain.model.RoomCategory
+import com.linkvibes.groma.domain.model.RoomModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,7 +21,7 @@ import java.io.File
 
 class ProjectRepository(context: Context) {
 
-    private val storageFile = File(context.filesDir, "roomscan_projects_v1.json")
+    private val storageFile = File(context.filesDir, "groma_projects_v1.json")
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
