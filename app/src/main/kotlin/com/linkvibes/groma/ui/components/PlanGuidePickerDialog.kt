@@ -73,9 +73,96 @@ import com.linkvibes.groma.ui.viewmodel.PlanComparisonSummary
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 val FromPlanCornerColor = Color(0xFFD946EF)
+
+/**
+ * Computes corner badge labels for [PlanGuidePickerDialog]:
+ * - Before first tap (`startIdx == null`): geometric indices `"1".."N"` (all unique).
+ * - After first tap (`startIdx != null && secondIdx == null`): ONLY [startIdx] shows `"1"`,
+ *   the two adjacent candidates show `"2?"`, and all other corners show `""` (never two `"1"`s!).
+ * - After second tap (`startIdx != null && secondIdx != null`): exact traversal order `"1".."N"`.
+ */
+fun planPickerCornerLabels(
+    totalCorners: Int,
+    startIdx: Int?,
+    secondIdx: Int?
+): List<String> {
+    if (totalCorners <= 0) return emptyList()
+    if (startIdx == null || startIdx !in 0 until totalCorners) {
+        return List(totalCorners) { "${it + 1}" }
+    }
+    val fwd = (startIdx + 1) % totalCorners
+    val bwd = (startIdx - 1 + totalCorners) % totalCorners
+    if (secondIdx == null || (secondIdx != fwd && secondIdx != bwd)) {
+        return List(totalCorners) { idx ->
+            when (idx) {
+                startIdx -> "1"
+                fwd, bwd -> "2?"
+                else -> ""
+            }
+        }
+    }
+    val step = if (secondIdx == fwd) 1 else -1
+    val order = IntArray(totalCorners)
+    for (k in 0 until totalCorners) {
+        val idx = ((startIdx + k * step) % totalCorners + totalCorners) % totalCorners
+        order[idx] = k + 1
+    }
+    return List(totalCorners) { "${order[it]}" }
+}
+
+/**
+ * Places a wall-length label center perpendicularly OFF the wall line (especially preventing
+ * vertical wall lines from striking through centered text!). Chooses the outward normal away from
+ * [polyCentroidPx], flipping inward if the outward position would clip the canvas margin.
+ */
+fun computeWallLabelCenterPx(
+    pa: Point2D,
+    pb: Point2D,
+    polyCentroidPx: Point2D,
+    canvasW: Float,
+    canvasH: Float,
+    offsetPx: Float = 24f,
+    marginX: Float = 36f,
+    marginY: Float = 18f
+): Point2D {
+    val mx = (pa.x + pb.x) * 0.5f
+    val my = (pa.y + pb.y) * 0.5f
+    val dx = pb.x - pa.x
+    val dy = pb.y - pa.y
+    val len = hypot(dx, dy)
+    if (len < 1e-3f) return Point2D(mx, my)
+
+    // Unit normal candidates perpendicular to the wall segment
+    var nx = -dy / len
+    var ny = dx / len
+    // Pick the normal pointing AWAY from polygon centroid (outward)
+    val toMidX = mx - polyCentroidPx.x
+    val toMidY = my - polyCentroidPx.y
+    if (nx * toMidX + ny * toMidY < 0f) {
+        nx = -nx
+        ny = -ny
+    }
+
+    // For near-vertical walls (|dx| < |dy|), give slightly extra horizontal clearance so the label text
+    // width does not overlap the vertical line itself.
+    val effectiveOffset = if (abs(dx) < abs(dy)) offsetPx + 14f else offsetPx
+    val outX = mx + nx * effectiveOffset
+    val outY = my + ny * effectiveOffset
+    val inX = mx - nx * effectiveOffset
+    val inY = my - ny * effectiveOffset
+
+    val outFits = outX in marginX..(canvasW - marginX) && outY in marginY..(canvasH - marginY)
+    val chosenX = if (outFits) outX else inX
+    val chosenY = if (outFits) outY else inY
+    return Point2D(
+        x = chosenX.coerceIn(marginX, (canvasW - marginX).coerceAtLeast(marginX)),
+        y = chosenY.coerceIn(marginY, (canvasH - marginY).coerceAtLeast(marginY))
+    )
+}
 
 /**
  * Tappa B («Usa una pianta come guida»):
@@ -120,10 +207,23 @@ fun PlanGuidePickerDialog(
     }
     val wallLenPaint = remember(palette.isDark) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (palette.isDark) android.graphics.Color.parseColor("#CBD5E1") else android.graphics.Color.parseColor("#334155")
-            textSize = 24f
+            color = if (palette.isDark) android.graphics.Color.parseColor("#E2E8F0") else android.graphics.Color.parseColor("#1E293B")
+            textSize = 23f
             isFakeBoldText = true
             textAlign = Paint.Align.CENTER
+        }
+    }
+    val wallLenBgPaint = remember(palette.isDark) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (palette.isDark) android.graphics.Color.parseColor("#EE141822") else android.graphics.Color.parseColor("#F2FFFFFF")
+            style = Paint.Style.FILL
+        }
+    }
+    val wallLenBorderPaint = remember(palette.isDark) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (palette.isDark) android.graphics.Color.parseColor("#5594A3B8") else android.graphics.Color.parseColor("#4464748B")
+            style = Paint.Style.STROKE
+            strokeWidth = 1.4f
         }
     }
 
@@ -277,7 +377,7 @@ fun PlanGuidePickerDialog(
                                     .pointerInput(room.id, startIdx, secondIdx) {
                                         detectTapGestures { tap ->
                                             val bounds = RoomGeometryEngine.computeBounds(corners)
-                                            val pad = 44f
+                                            val pad = 56f
                                             val availW = (size.width - pad * 2).coerceAtLeast(40f)
                                             val availH = (size.height - pad * 2).coerceAtLeast(40f)
                                             val scale = minOf(availW / bounds.width, availH / bounds.height)
@@ -327,13 +427,15 @@ fun PlanGuidePickerDialog(
                                     }
                             ) {
                                 val bounds = RoomGeometryEngine.computeBounds(corners)
-                                val pad = 44f
+                                val pad = 56f
                                 val availW = (size.width - pad * 2).coerceAtLeast(40f)
                                 val availH = (size.height - pad * 2).coerceAtLeast(40f)
                                 val scale = minOf(availW / bounds.width, availH / bounds.height)
                                 val ox = size.width * 0.5f - bounds.centerX * scale
                                 val oy = size.height * 0.5f - bounds.centerY * scale
                                 fun toPx(p: Point2D) = Offset(ox + p.x * scale, oy + p.y * scale)
+                                val polyCentroid = RoomGeometryEngine.polygonCentroid(corners)
+                                val centroidPx = Point2D(ox + polyCentroid.x * scale, oy + polyCentroid.y * scale)
 
                                 val path = Path()
                                 corners.forEachIndexed { idx, p ->
@@ -347,27 +449,6 @@ fun PlanGuidePickerDialog(
                                     color = palette.blueprintWall,
                                     style = Stroke(width = 5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                                 )
-
-                                // Wall length labels
-                                drawIntoCanvas { canvas ->
-                                    val native = canvas.nativeCanvas
-                                    for (i in corners.indices) {
-                                        val a = corners[i]
-                                        val b = corners[(i + 1) % n]
-                                        val pa = toPx(a)
-                                        val pb = toPx(b)
-                                        if ((pb - pa).getDistance() < 46f) continue
-                                        val mx = (pa.x + pb.x) * 0.5f
-                                        val my = (pa.y + pb.y) * 0.5f
-                                        val len = RoomGeometryEngine.distance(a, b)
-                                        native.drawText(
-                                            RoomGeometryEngine.formatLength(len, unitSystem),
-                                            mx,
-                                            my - 8f,
-                                            wallLenPaint
-                                        )
-                                    }
-                                }
 
                                 // Highlight chosen 1st wall with directional arrow 1 -> 2
                                 val sIdx = startIdx
@@ -398,14 +479,55 @@ fun PlanGuidePickerDialog(
                                     drawLine(Color(0xFF16A34A), mid, rightWing, strokeWidth = 5f, cap = StrokeCap.Round)
                                 }
 
-                                // Draw tappable corner circles (numbered with traversal order once both selected!)
-                                val orderMap: Map<Int, Int> = if (sIdx != null && secIdx != null) {
-                                    val step = if (secIdx == (sIdx + 1) % n) 1 else -1
-                                    (0 until n).associate { k -> ((sIdx + k * step) % n + n) % n to (k + 1) }
-                                } else {
-                                    emptyMap()
+                                // Wall length pills offset perpendicularly OFF the wall line (never covered on vertical walls!)
+                                drawIntoCanvas { canvas ->
+                                    val native = canvas.nativeCanvas
+                                    for (i in corners.indices) {
+                                        val a = corners[i]
+                                        val b = corners[(i + 1) % n]
+                                        val pa = toPx(a)
+                                        val pb = toPx(b)
+                                        if ((pb - pa).getDistance() < 46f) continue
+                                        val label = RoomGeometryEngine.formatLength(
+                                            RoomGeometryEngine.distance(a, b),
+                                            unitSystem
+                                        )
+                                        val tw = wallLenPaint.measureText(label)
+                                        val halfPillW = tw * 0.5f + 8f
+                                        val labelCenter = computeWallLabelCenterPx(
+                                            pa = Point2D(pa.x, pa.y),
+                                            pb = Point2D(pb.x, pb.y),
+                                            polyCentroidPx = centroidPx,
+                                            canvasW = size.width,
+                                            canvasH = size.height,
+                                            offsetPx = 22f,
+                                            marginX = halfPillW + 4f,
+                                            marginY = 16f
+                                        )
+                                        native.drawRoundRect(
+                                            labelCenter.x - halfPillW,
+                                            labelCenter.y - 13f,
+                                            labelCenter.x + halfPillW,
+                                            labelCenter.y + 13f,
+                                            11f,
+                                            11f,
+                                            wallLenBgPaint
+                                        )
+                                        native.drawRoundRect(
+                                            labelCenter.x - halfPillW,
+                                            labelCenter.y - 13f,
+                                            labelCenter.x + halfPillW,
+                                            labelCenter.y + 13f,
+                                            11f,
+                                            11f,
+                                            wallLenBorderPaint
+                                        )
+                                        native.drawText(label, labelCenter.x, labelCenter.y + 8f, wallLenPaint)
+                                    }
                                 }
 
+                                // Draw tappable corner circles (strictly unique "1" after first tap!)
+                                val cornerLabels = planPickerCornerLabels(n, sIdx, secIdx)
                                 drawIntoCanvas { canvas ->
                                     val native = canvas.nativeCanvas
                                     corners.forEachIndexed { idx, p ->
@@ -439,12 +561,10 @@ fun PlanGuidePickerDialog(
                                             center = px,
                                             style = Stroke(width = 2.4f)
                                         )
-                                        val label = when {
-                                            orderMap.isNotEmpty() -> "${orderMap[idx]}"
-                                            isStart -> "1"
-                                            else -> "${idx + 1}"
+                                        val label = cornerLabels[idx]
+                                        if (label.isNotEmpty()) {
+                                            native.drawText(label, px.x, px.y + 9f, numPaint)
                                         }
-                                        native.drawText(label, px.x, px.y + 9f, numPaint)
                                     }
                                 }
                             }
@@ -505,6 +625,7 @@ fun PlanComparisonDialog(
 ) {
     val palette = SpatialColors.current
     val hasFromPlan = summary.rows.any { it.usesFromPlanCorner }
+    val hasOppositeTurn = summary.rows.any { it.hasOppositeTurnSign }
     val hasTurnMismatch = summary.rows.any { it.hasTurnMismatch }
 
     AlertDialog(
@@ -551,7 +672,11 @@ fun PlanComparisonDialog(
                         border = BorderStroke(0.8.dp, Color(0xFFEF4444))
                     ) {
                         Text(
-                            text = PlanGuideAligner.TURN_MISMATCH_WARNING_IT,
+                            text = if (hasOppositeTurn) {
+                                PlanGuideAligner.TURN_MISMATCH_WARNING_IT
+                            } else {
+                                "Attenzione: una o più pareti hanno un angolo diverso rispetto alla pianta."
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFDC2626),
                             fontWeight = FontWeight.SemiBold,
@@ -710,7 +835,7 @@ private fun PlanComparisonRowItem(row: PlanWallComparisonRow) {
             )
             if (row.hasTurnMismatch) {
                 Text(
-                    text = "svolta ≠",
+                    text = if (row.hasOppositeTurnSign) "verso ≠" else "angolo ≠",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFFDC2626),
                     fontWeight = FontWeight.Bold

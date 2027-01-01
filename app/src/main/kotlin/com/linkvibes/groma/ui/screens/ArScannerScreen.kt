@@ -123,9 +123,11 @@ import com.linkvibes.groma.ar.Guide90Solver
 import com.linkvibes.groma.ar.GuideMode
 import com.linkvibes.groma.ar.MotionStabilityState
 import com.linkvibes.groma.ar.NearlyOrthoSaveCheck
+import com.linkvibes.groma.ar.OpenRoomSavePrompt
 import com.linkvibes.groma.ar.RaycastHitResult
 import com.linkvibes.groma.ar.evaluateClosingWall90Deviation
 import com.linkvibes.groma.ar.evaluateNearlyOrthoSaveCheck
+import com.linkvibes.groma.ar.evaluateOpenRoomSavePrompt
 import com.linkvibes.groma.ar.mergeManualAndAutoCorners
 import com.linkvibes.groma.data.FloorPlanLoadResult
 import com.linkvibes.groma.data.FloorPlanStorage
@@ -425,6 +427,7 @@ private fun LiveArCoreScannerContent(
     var measureDirectionSign by remember { mutableFloatStateOf(1f) }
     var tappedCornerIdx by remember { mutableStateOf<Int?>(null) }
     var realigningCornerIdx by remember { mutableStateOf<Int?>(null) }
+    var pendingOpenRoomSave by remember { mutableStateOf<OpenRoomSavePrompt?>(null) }
     var pendingNearlyOrthoSave by remember { mutableStateOf<NearlyOrthoSaveCheck?>(null) }
     var showPlanGuidePicker by remember { mutableStateOf(false) }
     var pendingPlanGuideStart by remember { mutableStateOf<PendingPlanGuideStart?>(null) }
@@ -495,10 +498,21 @@ private fun LiveArCoreScannerContent(
         }
     }
 
-    fun requestSaveRoomWith90Guard() {
+    fun requestSaveRoomWith90Guard(skipOpenConfirm: Boolean = false) {
         val canSaveBase = scan.corners.size >= 3 &&
             !RoomGeometryEngine.hasSelfIntersection(scan.corners, closed = true) &&
             RoomGeometryEngine.polygonArea(scan.corners) >= 0.10f
+        if (!skipOpenConfirm && canSaveBase) {
+            val openPrompt = evaluateOpenRoomSavePrompt(
+                corners = scan.corners,
+                isClosed = scan.isClosed,
+                planGuideCornerCount = scan.planGuide?.orderedPlanCorners?.size
+            )
+            if (openPrompt != null) {
+                pendingOpenRoomSave = openPrompt
+                return
+            }
+        }
         if (canSaveBase) {
             // Applies in ALL modes (90°, Dritto, AND Libero):
             // if every wall is within 20° of the 1st wall's orthogonal axes and at least one exceeds 5°,
@@ -1406,7 +1420,7 @@ private fun LiveArCoreScannerContent(
                     primaryActionTextColor = Color.White
                     primaryActionEnabled = true
                     primaryActionIcon = Icons.Outlined.Check
-                    onPrimaryAction = ::requestSaveRoomWith90Guard
+                    onPrimaryAction = { requestSaveRoomWith90Guard() }
                 }
                 autoClosedReady -> {
                     primaryActionLabel = "Conferma ${live.autoDetectedCorners.size} angoli"
@@ -1547,16 +1561,29 @@ private fun LiveArCoreScannerContent(
                         }
                         !scan.isClosed && scan.corners.size >= 3 -> {
                             Surface(
-                                modifier = Modifier.springBounce(onClick = ::requestSaveRoomWith90Guard),
-                                shape = CircleShape,
+                                modifier = Modifier.springBounce(onClick = { requestSaveRoomWith90Guard() }),
+                                shape = RoundedCornerShape(999.dp),
                                 color = palette.sageGreen
                             ) {
-                                Icon(
-                                    Icons.Outlined.Check,
-                                    contentDescription = "Salva stanza",
-                                    tint = Color.White,
-                                    modifier = Modifier.padding(10.dp).size(20.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Salva",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                         else -> {
@@ -2039,6 +2066,32 @@ private fun LiveArCoreScannerContent(
             )
         }
 
+        // Priority #6: Confirm before saving an OPEN (unclosed) room
+        pendingOpenRoomSave?.let { openPrompt ->
+            AlertDialog(
+                onDismissRequest = { pendingOpenRoomSave = null },
+                title = { Text("Stanza non ancora chiusa") },
+                text = { Text(openPrompt.messageIt) },
+                confirmButton = {
+                    Button(
+                        onClick = { pendingOpenRoomSave = null }
+                    ) {
+                        Text("Continua il rilievo")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            pendingOpenRoomSave = null
+                            requestSaveRoomWith90Guard(skipOpenConfirm = true)
+                        }
+                    ) {
+                        Text(openPrompt.confirmSaveLabelIt, color = Color(0xFFD97706))
+                    }
+                }
+            )
+        }
+
         // Orthogonal-room save guard in ALL modes (90°, Dritto, AND Libero)
         pendingNearlyOrthoSave?.let { check ->
             val maxShiftCm = (check.maxCornerShiftMeters * 100f).roundToInt()
@@ -2111,7 +2164,8 @@ private fun LiveArCoreScannerContent(
         scan.pendingWallDiscrepancy?.let { alert ->
             val dialogTitle = when {
                 alert.isExtraCorner -> "Angolo in più rispetto alla pianta"
-                alert.turnExceedsTolerance -> "Svolta diversa dalla pianta (P${alert.wallIndex + 1})"
+                alert.turnExceedsTolerance && alert.isOppositeTurnDirection -> "Verso opposto rispetto alla pianta (P${alert.wallIndex + 1})"
+                alert.turnExceedsTolerance -> "Angolo diverso dalla pianta (P${alert.wallIndex + 1})"
                 else -> "Scarto parete ${alert.wallIndex + 1} (> 20 cm)"
             }
             AlertDialog(
@@ -2345,6 +2399,23 @@ private fun ManualDrawingContent(
     var pendingPdfChoice by remember { mutableStateOf<Pair<Uri, Int>?>(null) }
     var pendingCalibrationBitmap by remember { mutableStateOf<Pair<Bitmap, Boolean>?>(null) }
     var loadedOverlayImage by remember { mutableStateOf<ImageBitmap?>(null) }
+    var pendingOpenManualSave by remember { mutableStateOf<OpenRoomSavePrompt?>(null) }
+
+    fun requestManualSaveWithOpenGuard() {
+        val openPrompt = evaluateOpenRoomSavePrompt(
+            corners = scan.corners,
+            isClosed = scan.isClosed,
+            planGuideCornerCount = null
+        )
+        if (openPrompt != null &&
+            !RoomGeometryEngine.hasSelfIntersection(scan.corners, closed = true) &&
+            RoomGeometryEngine.polygonArea(scan.corners) >= 0.10f
+        ) {
+            pendingOpenManualSave = openPrompt
+        } else {
+            onSaveRoom()
+        }
+    }
 
     LaunchedEffect(overlay?.reference?.imageFileName) {
         val fileName = overlay?.reference?.imageFileName
@@ -2813,17 +2884,40 @@ private fun ManualDrawingContent(
             unitSystem = state.unitSystem,
             primaryEnabled = scan.corners.size >= 3,
             primaryLabel = "Salva & 3D",
-            onPlaceCorner = onSaveRoom,
+            onPlaceCorner = ::requestManualSaveWithOpenGuard,
             onAddOpening = onAddOpening,
             onUndo = onUndo,
             onReset = onReset,
             onSetCeilingHeight = onSetCeilingHeight,
-            onSaveRoom = onSaveRoom,
+            onSaveRoom = ::requestManualSaveWithOpenGuard,
             forceDarkDock = palette.isDark,
             manualModeDock = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
+        )
+    }
+
+    pendingOpenManualSave?.let { openPrompt ->
+        AlertDialog(
+            onDismissRequest = { pendingOpenManualSave = null },
+            title = { Text("Stanza non ancora chiusa") },
+            text = { Text(openPrompt.messageIt) },
+            confirmButton = {
+                Button(onClick = { pendingOpenManualSave = null }) {
+                    Text("Continua il rilievo")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingOpenManualSave = null
+                        onSaveRoom()
+                    }
+                ) {
+                    Text(openPrompt.confirmSaveLabelIt, color = Color(0xFFD97706))
+                }
+            }
         )
     }
 

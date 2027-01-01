@@ -1,5 +1,6 @@
 package com.linkvibes.groma.ar
 
+import com.linkvibes.groma.domain.geometry.PlanGuideAligner
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.Point2D
@@ -857,6 +858,73 @@ fun evaluateNearlyOrthoSaveCheck(
         squaredCorners = if (canSquare) squared else null,
         maxCornerShiftMeters = maxShift
     )
+}
+
+/**
+ * Confirmation prompt required before saving an OPEN (unclosed) room so the user never saves
+ * a half-finished scan by mistake.
+ */
+sealed interface OpenRoomSavePrompt {
+    val closingWallMeters: Float
+    val messageIt: String
+    val confirmSaveLabelIt: String
+
+    data class WithPlanGuide(
+        val placedCorners: Int,
+        val planCorners: Int,
+        override val closingWallMeters: Float
+    ) : OpenRoomSavePrompt {
+        override val messageIt: String
+            get() = if (placedCorners < planCorners) {
+                "Hai fissato $placedCorners angoli su $planCorners della pianta."
+            } else {
+                "Hai fissato $placedCorners angoli su $planCorners della pianta. " +
+                    "La stanza è ancora aperta: la chiudo con una parete di " +
+                    "${PlanGuideAligner.formatMetersComma(closingWallMeters)} m?"
+            }
+        override val confirmSaveLabelIt: String
+            get() = if (placedCorners < planCorners) "Salva lo stesso" else "Chiudi e salva"
+    }
+
+    data class WithoutPlanGuide(
+        val placedCorners: Int,
+        override val closingWallMeters: Float
+    ) : OpenRoomSavePrompt {
+        override val messageIt: String
+            get() = "La stanza è ancora aperta: la chiudo con una parete di " +
+                "${PlanGuideAligner.formatMetersComma(closingWallMeters)} m?"
+        override val confirmSaveLabelIt: String
+            get() = "Chiudi e salva"
+    }
+}
+
+/**
+ * Evaluates whether saving requires an open-room confirmation prompt:
+ * - Closed rooms or < 3 corners: returns null (no open-room confirmation needed).
+ * - Open room with an active plan guide: returns [OpenRoomSavePrompt.WithPlanGuide]
+ *   («Hai fissato 3 angoli su 8 della pianta» -> «Continua il rilievo» / «Salva lo stesso»).
+ * - Open room without a plan guide: returns [OpenRoomSavePrompt.WithoutPlanGuide]
+ *   («La stanza è ancora aperta: la chiudo con una parete di X,XX m?»).
+ */
+fun evaluateOpenRoomSavePrompt(
+    corners: List<Point2D>,
+    isClosed: Boolean,
+    planGuideCornerCount: Int?
+): OpenRoomSavePrompt? {
+    if (isClosed || corners.size < 3) return null
+    val closingMeters = RoomGeometryEngine.distance(corners.last(), corners.first())
+    return if (planGuideCornerCount != null && planGuideCornerCount >= 3) {
+        OpenRoomSavePrompt.WithPlanGuide(
+            placedCorners = corners.size,
+            planCorners = planGuideCornerCount,
+            closingWallMeters = closingMeters
+        )
+    } else {
+        OpenRoomSavePrompt.WithoutPlanGuide(
+            placedCorners = corners.size,
+            closingWallMeters = closingMeters
+        )
+    }
 }
 
 /**

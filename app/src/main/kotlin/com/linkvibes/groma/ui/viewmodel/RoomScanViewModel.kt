@@ -176,9 +176,15 @@ fun applyStartPlanGuide(
         orderedPlanCorners = ordered
     )
     return if (keepExistingCorners) {
+        val initialAlert = PlanGuideAligner.findFirstDiscrepancyInExistingCorners(
+            orderedPlanCorners = ordered,
+            existingCorners = current.corners,
+            isClosed = current.isClosed,
+            fromPlanCornerIndices = current.fromPlanCornerIndices
+        )
         current.copy(
             planGuide = guide,
-            pendingWallDiscrepancy = null
+            pendingWallDiscrepancy = initialAlert
         )
     } else {
         current.copy(
@@ -193,6 +199,51 @@ fun applyStartPlanGuide(
             pendingWallDiscrepancy = null
         )
     }
+}
+
+data class PostSavePlanResolution(
+    val comparisonSummary: PlanComparisonSummary?,
+    val remainingPlanGuide: ActivePlanGuideState?
+)
+
+/**
+ * Pure post-save policy for [ActiveScanState.planGuide] and [PlanComparisonSummary]:
+ * - In [ScannerMode.MANUAL]: NEVER creates a comparison summary, and ALWAYS preserves [planGuide]
+ *   so it remains available when returning to ARCore.
+ * - In [ScannerMode.ARCORE]: builds the wall-by-wall comparison summary when [planGuide] is active,
+ *   and preserves [planGuide] if the saved room has fewer corners than the guide plan (partial save).
+ */
+fun resolvePostSavePlanGuideAndComparison(
+    mode: ScannerMode,
+    planGuide: ActivePlanGuideState?,
+    savedRoomName: String,
+    savedCorners: List<Point2D>,
+    savedFromPlanCornerIndices: Set<Int>
+): PostSavePlanResolution {
+    if (planGuide == null) {
+        return PostSavePlanResolution(comparisonSummary = null, remainingPlanGuide = null)
+    }
+    if (mode != ScannerMode.ARCORE) {
+        return PostSavePlanResolution(
+            comparisonSummary = null,
+            remainingPlanGuide = planGuide
+        )
+    }
+    val summary = PlanComparisonSummary(
+        roomName = savedRoomName,
+        sourcePlanName = planGuide.sourceRoomName,
+        rows = PlanGuideAligner.buildWallComparisonTable(
+            orderedPlanCorners = planGuide.orderedPlanCorners,
+            measuredCorners = savedCorners,
+            fromPlanCornerIndices = savedFromPlanCornerIndices,
+            isMeasuredClosed = true
+        )
+    )
+    val keepGuide = savedCorners.size < planGuide.orderedPlanCorners.size
+    return PostSavePlanResolution(
+        comparisonSummary = summary,
+        remainingPlanGuide = if (keepGuide) planGuide else null
+    )
 }
 
 /**
@@ -1429,7 +1480,11 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             null
         }
         val remainingOverlay = if (s.mode == ScannerMode.ARCORE) s.floorPlanOverlay else null
-        val savedFromPlan = s.fromPlanCornerIndices.filter { it in normalized.indices }.toSet()
+        val savedFromPlan = if (s.mode == ScannerMode.ARCORE) {
+            s.fromPlanCornerIndices.filter { it in normalized.indices }.toSet()
+        } else {
+            emptySet()
+        }
         val newRoom = RoomModel(
             name = s.roomName.trim().ifBlank { defaultName },
             category = s.category,
@@ -1441,18 +1496,13 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             backgroundPlan = savedPlanRef,
             fromPlanCornerIndices = savedFromPlan
         )
-        val comparisonSummary = s.planGuide?.let { guide ->
-            PlanComparisonSummary(
-                roomName = newRoom.name,
-                sourcePlanName = guide.sourceRoomName,
-                rows = PlanGuideAligner.buildWallComparisonTable(
-                    orderedPlanCorners = guide.orderedPlanCorners,
-                    measuredCorners = normalized,
-                    fromPlanCornerIndices = savedFromPlan,
-                    isMeasuredClosed = true
-                )
-            )
-        }
+        val postSavePlan = resolvePostSavePlanGuideAndComparison(
+            mode = s.mode,
+            planGuide = s.planGuide,
+            savedRoomName = newRoom.name,
+            savedCorners = normalized,
+            savedFromPlanCornerIndices = savedFromPlan
+        )
         viewModelScope.launch {
             repository.addRoomToProject(projectId, newRoom)
             _uiState.update {
@@ -1460,14 +1510,15 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                     selectedRoomId = newRoom.id,
                     selectedTab = AppTab.VIEWER_3D,
                     showWholeHouseIn3D = false,
-                    lastPlanComparison = comparisonSummary,
+                    lastPlanComparison = postSavePlan.comparisonSummary,
                     scan = ActiveScanState(
                         roomName = "Stanza ${(it.activeProject?.rooms?.size ?: 0) + 2}",
                         mode = s.mode,
                         snap90Enabled = s.snap90Enabled,
                         guideMode = s.guideMode,
                         ceilingHeightMeters = s.ceilingHeightMeters,
-                        floorPlanOverlay = remainingOverlay
+                        floorPlanOverlay = remainingOverlay,
+                        planGuide = postSavePlan.remainingPlanGuide
                     ),
                     statusBanner = "\"${newRoom.name}\" salvata e renderizzata in 3D!"
                 )

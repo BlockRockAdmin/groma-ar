@@ -5,6 +5,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
@@ -31,8 +32,11 @@ data class RigidPlanAlignment(
 /**
  * Alert emitted when a newly placed corner/wall disagrees with the reference plan:
  * - Wall length differs by > 20 cm («pianta X,XX · rilevata Y,YY»),
- * - Signed turn angle from previous wall differs by > 20° (e.g. mirrored plan or wrong direction:
- *   «La pianta gira dall'altra parte: controlla verso e angolo di partenza»),
+ * - Signed turn angle from previous wall differs by > 20°:
+ *   - Opposite sign (mirrored / wrong direction):
+ *     «La pianta gira dall'altra parte: controlla verso e angolo di partenza»
+ *   - Same sign, different corner angle:
+ *     «Angolo diverso: pianta 90° · rilevato 65°» (with real rounded corner angles),
  * - More corners placed than exist in the reference plan («La pianta ha N angoli, questo è in più»).
  */
 data class WallDiscrepancyAlert(
@@ -45,10 +49,17 @@ data class WallDiscrepancyAlert(
     val measuredTurnDeg: Float? = null,
     val turnDiffDeg: Float? = null,
     val turnExceedsTolerance: Boolean = false,
+    val isOppositeTurnDirection: Boolean = false,
     val extraCornerPlanCount: Int? = null
 ) {
     val isExtraCorner: Boolean
         get() = extraCornerPlanCount != null
+
+    val planCornerAngleDeg: Float?
+        get() = planTurnDeg?.let { (180f - abs(it)).coerceIn(0f, 180f) }
+
+    val measuredCornerAngleDeg: Float?
+        get() = measuredTurnDeg?.let { (180f - abs(it)).coerceIn(0f, 180f) }
 
     val formattedComparisonIt: String?
         get() = if (planLengthMeters != null && measuredLengthMeters != null) {
@@ -59,7 +70,13 @@ data class WallDiscrepancyAlert(
         }
 
     val turnWarningMessageIt: String?
-        get() = if (turnExceedsTolerance) PlanGuideAligner.TURN_MISMATCH_WARNING_IT else null
+        get() = when {
+            !turnExceedsTolerance -> null
+            isOppositeTurnDirection -> PlanGuideAligner.TURN_MISMATCH_WARNING_IT
+            planCornerAngleDeg != null && measuredCornerAngleDeg != null ->
+                "Angolo diverso: pianta ${planCornerAngleDeg!!.roundToInt()}° · rilevato ${measuredCornerAngleDeg!!.roundToInt()}°"
+            else -> PlanGuideAligner.TURN_MISMATCH_WARNING_IT
+        }
 
     val extraCornerMessageIt: String?
         get() = extraCornerPlanCount?.let { n -> "La pianta ha $n angoli, questo è in più" }
@@ -67,7 +84,7 @@ data class WallDiscrepancyAlert(
 
 /**
  * Single row of the final wall-by-wall comparison table (Pianta vs Rilevata vs Differenza),
- * also flagging walls touching a corner taken «da pianta» and walls with a mismatched signed turn.
+ * also flagging walls touching a corner taken «da pianta» and walls with a mismatched turn/angle.
  */
 data class PlanWallComparisonRow(
     val wallIndex: Int,
@@ -76,7 +93,8 @@ data class PlanWallComparisonRow(
     val diffMeters: Float?,
     val usesFromPlanCorner: Boolean,
     val turnDiffDeg: Float? = null,
-    val hasTurnMismatch: Boolean = false
+    val hasTurnMismatch: Boolean = false,
+    val hasOppositeTurnSign: Boolean = false
 )
 
 /**
@@ -93,6 +111,7 @@ object PlanGuideAligner {
 
     const val DISCREPANCY_THRESHOLD_METERS = 0.20f
     const val TURN_DISCREPANCY_THRESHOLD_DEG = 20.0f
+    const val OPPOSITE_SIGN_MIN_TURN_DEG = 5.0f
     const val TURN_MISMATCH_WARNING_IT =
         "La pianta gira dall'altra parte: controlla verso e angolo di partenza"
 
@@ -241,13 +260,60 @@ object PlanGuideAligner {
     }
 
     /**
+     * True strictly when both turns bend noticeably (> 5° and < 175°) in OPPOSITE directions
+     * (clockwise vs counter-clockwise, i.e. mirrored plan or reversed traversal).
+     */
+    fun hasOppositeTurnSign(planTurnDeg: Float, measuredTurnDeg: Float): Boolean {
+        val absP = abs(planTurnDeg)
+        val absM = abs(measuredTurnDeg)
+        if (absP <= OPPOSITE_SIGN_MIN_TURN_DEG || absM <= OPPOSITE_SIGN_MIN_TURN_DEG) return false
+        if (absP >= 175f || absM >= 175f) return false
+        return (planTurnDeg > 0f && measuredTurnDeg < 0f) || (planTurnDeg < 0f && measuredTurnDeg > 0f)
+    }
+
+    /**
+     * Scans all already-placed walls in order (wall 0, wall 1, ..., plus extra corner or closing wall)
+     * and returns the FIRST discrepancy found. Used immediately when activating a plan guide while
+     * keeping existing corners («Tieni gli angoli già fissati»).
+     */
+    fun findFirstDiscrepancyInExistingCorners(
+        orderedPlanCorners: List<Point2D>,
+        existingCorners: List<Point2D>,
+        isClosed: Boolean = false,
+        fromPlanCornerIndices: Set<Int> = emptySet(),
+        lengthThresholdMeters: Float = DISCREPANCY_THRESHOLD_METERS,
+        turnThresholdDeg: Float = TURN_DISCREPANCY_THRESHOLD_DEG
+    ): WallDiscrepancyAlert? {
+        if (orderedPlanCorners.size < 3 || existingCorners.size < 2) return null
+        for (k in 2..existingCorners.size) {
+            val alert = checkOpenWallDiscrepancy(
+                orderedPlanCorners = orderedPlanCorners,
+                measuredCorners = existingCorners.take(k),
+                lengthThresholdMeters = lengthThresholdMeters,
+                turnThresholdDeg = turnThresholdDeg
+            )
+            if (alert != null) return alert
+        }
+        if (isClosed) {
+            return checkClosingWallDiscrepancy(
+                orderedPlanCorners = orderedPlanCorners,
+                measuredCorners = existingCorners,
+                fromPlanCornerIndices = fromPlanCornerIndices,
+                lengthThresholdMeters = lengthThresholdMeters,
+                turnThresholdDeg = turnThresholdDeg
+            )
+        }
+        return null
+    }
+
+    /**
      * Checks the latest open wall just created after placing a corner (`measuredCorners.size >= 2`):
      * - If `measuredCorners.size > orderedPlanCorners.size` (`wallIdx > n - 2`), does NOT compare
      *   against the closing wall; instead returns an extra-corner alert
      *   («La pianta ha N angoli, questo è in più»).
      * - For `wallIdx in 0..(n - 2)`: compares wall length (> 20 cm) AND, from the 3rd corner
      *   onward (`wallIdx >= 1`), compares the signed turn from wall `wallIdx - 1` to `wallIdx`
-     *   (> 20° -> «La pianta gira dall'altra parte: controlla verso e angolo di partenza»).
+     *   (> 20°: opposite sign -> «La pianta gira dall'altra parte...», same sign -> «Angolo diverso: pianta X° · rilevato Y°»).
      */
     fun checkOpenWallDiscrepancy(
         orderedPlanCorners: List<Point2D>,
@@ -345,6 +411,7 @@ object PlanGuideAligner {
         var measTurn: Float? = null
         var turnDiff: Float? = null
         var turnExceeds = false
+        var oppositeSign = false
         if (wallIndex >= 1) {
             val prevIdx = wallIndex - 1
             if (prevIdx in measuredCorners.indices) {
@@ -362,6 +429,7 @@ object PlanGuideAligner {
                     val td = angularDifferenceDeg(planTurn, measTurn)
                     turnDiff = td
                     turnExceeds = td > turnThresholdDeg + 0.01f
+                    oppositeSign = turnExceeds && hasOppositeTurnSign(planTurn, measTurn)
                 }
             }
         }
@@ -376,7 +444,8 @@ object PlanGuideAligner {
                 planTurnDeg = planTurn,
                 measuredTurnDeg = measTurn,
                 turnDiffDeg = turnDiff,
-                turnExceedsTolerance = turnExceeds
+                turnExceedsTolerance = turnExceeds,
+                isOppositeTurnDirection = oppositeSign
             )
         } else {
             null
@@ -420,20 +489,29 @@ object PlanGuideAligner {
             val touchesFromPlan = (mLen != null) &&
                 (idx in fromPlanCornerIndices || bIdx in fromPlanCornerIndices)
 
-            val turnDiff: Float? = when {
+            var turnDiff: Float? = null
+            var oppositeSign = false
+            when {
                 sameCornerCount && closedMeasured && idx in 0 until n -> {
                     val prev = (idx - 1 + n) % n
                     val next = (idx + 1) % n
                     val pt = signedTurnDeg(orderedPlanCorners[prev], orderedPlanCorners[idx], orderedPlanCorners[next])
                     val mt = signedTurnDeg(measuredCorners[prev], measuredCorners[idx], measuredCorners[next])
-                    if (pt != null && mt != null) angularDifferenceDeg(pt, mt) else null
+                    if (pt != null && mt != null) {
+                        val td = angularDifferenceDeg(pt, mt)
+                        turnDiff = td
+                        oppositeSign = td > turnThresholdDeg + 0.01f && hasOppositeTurnSign(pt, mt)
+                    }
                 }
                 idx >= 1 && idx <= n - 2 && idx <= m - 2 -> {
                     val pt = signedTurnDeg(orderedPlanCorners[idx - 1], orderedPlanCorners[idx], orderedPlanCorners[idx + 1])
                     val mt = signedTurnDeg(measuredCorners[idx - 1], measuredCorners[idx], measuredCorners[idx + 1])
-                    if (pt != null && mt != null) angularDifferenceDeg(pt, mt) else null
+                    if (pt != null && mt != null) {
+                        val td = angularDifferenceDeg(pt, mt)
+                        turnDiff = td
+                        oppositeSign = td > turnThresholdDeg + 0.01f && hasOppositeTurnSign(pt, mt)
+                    }
                 }
-                else -> null
             }
             val turnMismatch = turnDiff != null && turnDiff > turnThresholdDeg + 0.01f
 
@@ -444,7 +522,8 @@ object PlanGuideAligner {
                 diffMeters = diff,
                 usesFromPlanCorner = touchesFromPlan,
                 turnDiffDeg = turnDiff,
-                hasTurnMismatch = turnMismatch
+                hasTurnMismatch = turnMismatch,
+                hasOppositeTurnSign = oppositeSign
             )
         }
     }

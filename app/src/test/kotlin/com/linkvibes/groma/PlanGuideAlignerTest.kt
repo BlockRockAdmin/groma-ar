@@ -1,6 +1,8 @@
 package com.linkvibes.groma
 
 import com.linkvibes.groma.ar.GuideMode
+import com.linkvibes.groma.ar.OpenRoomSavePrompt
+import com.linkvibes.groma.ar.evaluateOpenRoomSavePrompt
 import com.linkvibes.groma.data.ProjectRepository
 import com.linkvibes.groma.domain.geometry.PlanGuideAligner
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
@@ -11,6 +13,8 @@ import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
 import com.linkvibes.groma.domain.model.RoomModel
 import com.linkvibes.groma.domain.model.UnitSystem
+import com.linkvibes.groma.ui.components.computeWallLabelCenterPx
+import com.linkvibes.groma.ui.components.planPickerCornerLabels
 import com.linkvibes.groma.ui.viewmodel.ActivePlanGuideState
 import com.linkvibes.groma.ui.viewmodel.ActiveScanState
 import com.linkvibes.groma.ui.viewmodel.ScannerMode
@@ -18,6 +22,7 @@ import com.linkvibes.groma.ui.viewmodel.applyRedoLastCornerForDiscrepancy
 import com.linkvibes.groma.ui.viewmodel.applySelectScannerMode
 import com.linkvibes.groma.ui.viewmodel.applyStartPlanGuide
 import com.linkvibes.groma.ui.viewmodel.resetScanAfterArInterruption
+import com.linkvibes.groma.ui.viewmodel.resolvePostSavePlanGuideAndComparison
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -573,5 +578,214 @@ class PlanGuideAlignerTest {
         assertNotNull(directExtra)
         assertTrue(directExtra!!.isExtraCorner)
         assertEquals("La pianta ha 4 angoli, questo è in più", directExtra.extraCornerMessageIt)
+    }
+
+    @Test
+    fun manualSave_doesNotCreateComparisonSummary_andPreservesPlanGuideForArCore() {
+        val activeGuide = ActivePlanGuideState(
+            sourceRoomId = "r1",
+            sourceRoomName = "Soggiorno",
+            orderedPlanCorners = uShape8
+        )
+        val manualRes = resolvePostSavePlanGuideAndComparison(
+            mode = ScannerMode.MANUAL,
+            planGuide = activeGuide,
+            savedRoomName = "Nuova Pianta Manuale",
+            savedCorners = rectangle4x3,
+            savedFromPlanCornerIndices = emptySet()
+        )
+        assertNull("MANUAL save MUST NOT create comparisonSummary", manualRes.comparisonSummary)
+        assertEquals("MANUAL save MUST preserve planGuide for returning to ARCore", activeGuide, manualRes.remainingPlanGuide)
+
+        // Contrast with completed ARCore save (8/8 corners): creates comparison AND clears planGuide
+        val arFullRes = resolvePostSavePlanGuideAndComparison(
+            mode = ScannerMode.ARCORE,
+            planGuide = activeGuide,
+            savedRoomName = "Rilievo AR",
+            savedCorners = uShape8,
+            savedFromPlanCornerIndices = emptySet()
+        )
+        assertNotNull(arFullRes.comparisonSummary)
+        assertEquals(8, arFullRes.comparisonSummary!!.rows.size)
+        assertNull("Completed ARCore save clears planGuide", arFullRes.remainingPlanGuide)
+    }
+
+    @Test
+    fun turnDiscrepancy_oppositeSignWarnsWrongDirection_sameSignReportsRealCornerAngles() {
+        val orderedPlan = rectangle4x3 // Wall 0: +X (4.05), Wall 1: +Y (3.10) -> +90° turn (90° corner)
+
+        // Case A: Opposite sign (mirrored: -90° turn) -> «La pianta gira dall'altra parte...»
+        val oppositeMeasured = listOf(
+            Point2D(0f, 0f),
+            Point2D(4.05f, 0f),
+            Point2D(4.05f, -3.10f)
+        )
+        val oppAlert = PlanGuideAligner.checkOpenWallDiscrepancy(orderedPlan, oppositeMeasured)!!
+        assertTrue(oppAlert.turnExceedsTolerance)
+        assertTrue(oppAlert.isOppositeTurnDirection)
+        assertEquals(PlanGuideAligner.TURN_MISMATCH_WARNING_IT, oppAlert.turnWarningMessageIt)
+
+        // Case B: Same sign (+115° turn -> sharp 65° corner between walls, same length 3.10 m)
+        val rad115 = 115.0 * PI / 180.0
+        val sameSignAcute65 = listOf(
+            Point2D(0f, 0f),
+            Point2D(4.05f, 0f),
+            Point2D(
+                4.05f + (3.10 * cos(rad115)).toFloat(),
+                (3.10 * sin(rad115)).toFloat()
+            )
+        )
+        val acuteAlert = PlanGuideAligner.checkOpenWallDiscrepancy(orderedPlan, sameSignAcute65)!!
+        assertTrue(acuteAlert.turnExceedsTolerance)
+        assertFalse("Same sign MUST NOT claim opposite direction", acuteAlert.isOppositeTurnDirection)
+        assertFalse(acuteAlert.lengthExceedsTolerance)
+        assertEquals("Angolo diverso: pianta 90° · rilevato 65°", acuteAlert.turnWarningMessageIt)
+
+        // Case C: Same sign (+65° turn -> wide 115° corner between walls, same length 3.10 m)
+        val rad65 = 65.0 * PI / 180.0
+        val sameSignObtuse115 = listOf(
+            Point2D(0f, 0f),
+            Point2D(4.05f, 0f),
+            Point2D(
+                4.05f + (3.10 * cos(rad65)).toFloat(),
+                (3.10 * sin(rad65)).toFloat()
+            )
+        )
+        val obtuseAlert = PlanGuideAligner.checkOpenWallDiscrepancy(orderedPlan, sameSignObtuse115)!!
+        assertTrue(obtuseAlert.turnExceedsTolerance)
+        assertFalse(obtuseAlert.isOppositeTurnDirection)
+        assertEquals("Angolo diverso: pianta 90° · rilevato 115°", obtuseAlert.turnWarningMessageIt)
+
+        // Comparison table distinguishes same-sign angle mismatch (hasOppositeTurnSign = false) from mirror
+        val tableAcute = PlanGuideAligner.buildWallComparisonTable(orderedPlan, sameSignAcute65, isMeasuredClosed = false)
+        assertTrue(tableAcute[1].hasTurnMismatch)
+        assertFalse(tableAcute[1].hasOppositeTurnSign)
+    }
+
+    @Test
+    fun keepExistingCornersOnStartPlanGuide_immediatelyChecksPresentWallsAndReportsFirstDiscrepancy() {
+        val planRoom = RoomModel(id = "r-rect", name = "Camera", corners = rectangle4x3)
+        // Wall 0 is exact (4.05 m), Wall 1 is +60 cm off (3.70 m vs 3.10 m), Wall 2 is also off!
+        val existingWithWall1Error = listOf(
+            Point2D(0f, 0f),
+            Point2D(4.05f, 0f),
+            Point2D(4.05f, 3.70f),
+            Point2D(1.00f, 3.70f)
+        )
+        val scan = ActiveScanState(
+            mode = ScannerMode.ARCORE,
+            guideMode = GuideMode.FREE,
+            corners = existingWithWall1Error,
+            rawAnchorCorners = existingWithWall1Error,
+            arCornerCount = 4
+        )
+
+        val kept = applyStartPlanGuide(scan, planRoom, startCornerIdx = 0, secondCornerIdx = 1, keepExistingCorners = true)!!
+        assertEquals(existingWithWall1Error, kept.corners)
+        val firstAlert = kept.pendingWallDiscrepancy
+        assertNotNull("Must immediately report first discrepancy on existing walls", firstAlert)
+        assertEquals("First discrepancy must be Wall 1 (not Wall 2)", 1, firstAlert!!.wallIndex)
+        assertEquals("pianta 3,10 · rilevata 3,70", firstAlert.formattedComparisonIt)
+
+        // Clean matching corners produce no immediate alert
+        val cleanScan = scan.copy(corners = rectangle4x3.take(3), rawAnchorCorners = rectangle4x3.take(3), arCornerCount = 3)
+        val keptClean = applyStartPlanGuide(cleanScan, planRoom, startCornerIdx = 0, secondCornerIdx = 1, keepExistingCorners = true)!!
+        assertNull(keptClean.pendingWallDiscrepancy)
+    }
+
+    @Test
+    fun planPickerCornerLabels_afterFirstTap_neverShowsTwoOnes() {
+        for (n in listOf(4, 6, 8)) {
+            val initial = planPickerCornerLabels(n, startIdx = null, secondIdx = null)
+            assertEquals(n, initial.size)
+            assertEquals(1, initial.count { it == "1" })
+
+            for (start in 0 until n) {
+                val afterFirstTap = planPickerCornerLabels(n, startIdx = start, secondIdx = null)
+                assertEquals("n=$n start=$start must have EXACTLY ONE corner labeled '1'", 1, afterFirstTap.count { it == "1" })
+                assertEquals("1", afterFirstTap[start])
+                assertEquals("2?", afterFirstTap[(start + 1) % n])
+                assertEquals("2?", afterFirstTap[(start - 1 + n) % n])
+
+                for (sec in listOf((start + 1) % n, (start - 1 + n) % n)) {
+                    val afterSecond = planPickerCornerLabels(n, startIdx = start, secondIdx = sec)
+                    assertEquals((1..n).map { "$it" }.toSet(), afterSecond.toSet())
+                    assertEquals("1", afterSecond[start])
+                    assertEquals("2", afterSecond[sec])
+                }
+            }
+        }
+    }
+
+    @Test
+    fun wallLabelCenter_verticalWall_isOffsetPerpendicularlyOffTheWallLine() {
+        // Left vertical wall at x = 100, y in [50..250], room interior centroid at x = 250
+        val center = computeWallLabelCenterPx(
+            pa = Point2D(100f, 50f),
+            pb = Point2D(100f, 250f),
+            polyCentroidPx = Point2D(250f, 150f),
+            canvasW = 500f,
+            canvasH = 300f,
+            offsetPx = 22f,
+            marginX = 36f,
+            marginY = 16f
+        )
+        val perpDistFromLine = kotlin.math.abs(center.x - 100f)
+        assertTrue("Vertical wall label must sit well off x=100 line (got x=${center.x})", perpDistFromLine >= 24f)
+        assertTrue("Label must stay within canvas bounds", center.x in 36f..464f && center.y in 16f..284f)
+
+        // Vertical wall close to left edge (x = 40): flips inward rather than sitting on x = 40 or clipping
+        val nearEdge = computeWallLabelCenterPx(
+            pa = Point2D(40f, 50f),
+            pb = Point2D(40f, 250f),
+            polyCentroidPx = Point2D(250f, 150f),
+            canvasW = 500f,
+            canvasH = 300f,
+            offsetPx = 22f,
+            marginX = 36f,
+            marginY = 16f
+        )
+        assertTrue("Near-edge vertical wall label must flip inward off x=40 (got x=${nearEdge.x})", nearEdge.x >= 70f)
+    }
+
+    @Test
+    fun openRoomSavePrompt_withAndWithoutGuide_andPartialSavePreservesGuide() {
+        val threeOfEight = uShape8.take(3)
+
+        // Open room WITH 8-corner guide (3 corners placed)
+        val withGuide = evaluateOpenRoomSavePrompt(
+            corners = threeOfEight,
+            isClosed = false,
+            planGuideCornerCount = 8
+        )
+        assertTrue(withGuide is OpenRoomSavePrompt.WithPlanGuide)
+        assertEquals("Hai fissato 3 angoli su 8 della pianta.", withGuide!!.messageIt)
+        assertEquals("Salva lo stesso", withGuide.confirmSaveLabelIt)
+        assertTrue(withGuide.confirmSaveLabelIt.contains("Salva", ignoreCase = true))
+
+        // Saving those 3 corners (< 8) in ARCore MUST preserve the plan guide!
+        val guide8 = ActivePlanGuideState("r8", "Salone U", uShape8)
+        val partialPostSave = resolvePostSavePlanGuideAndComparison(
+            mode = ScannerMode.ARCORE,
+            planGuide = guide8,
+            savedRoomName = "Rilievo parziale",
+            savedCorners = threeOfEight,
+            savedFromPlanCornerIndices = emptySet()
+        )
+        assertEquals("Partial save (< plan corners) MUST keep planGuide", guide8, partialPostSave.remainingPlanGuide)
+
+        // Open room WITHOUT guide: closing wall from (0, 3.50) -> (0, 0) = 3,50 m
+        val openNoGuideCorners = listOf(Point2D(0f, 0f), Point2D(4f, 0f), Point2D(0f, 3.50f))
+        val noGuide = evaluateOpenRoomSavePrompt(
+            corners = openNoGuideCorners,
+            isClosed = false,
+            planGuideCornerCount = null
+        )
+        assertTrue(noGuide is OpenRoomSavePrompt.WithoutPlanGuide)
+        assertEquals("La stanza è ancora aperta: la chiudo con una parete di 3,50 m?", noGuide!!.messageIt)
+        assertTrue(noGuide.confirmSaveLabelIt.contains("Salva", ignoreCase = true))
+
+        // Already closed room -> no open-room prompt
+        assertNull(evaluateOpenRoomSavePrompt(threeOfEight, isClosed = true, planGuideCornerCount = 8))
     }
 }
