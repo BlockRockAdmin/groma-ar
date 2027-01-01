@@ -94,7 +94,10 @@ data class FloorPlanReference(
     val metersPerPixel: Float = 0f,
     val metersPerPixelX: Float = metersPerPixel,
     val metersPerPixelY: Float = metersPerPixel,
-    val opacity: Float = 0.55f
+    val opacity: Float = 0.55f,
+    val rotationDeg: Float = 0f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f
 ) {
     val effectiveMetersPerPixelX: Float
         get() = if (metersPerPixelX > 0f) metersPerPixelX else metersPerPixel

@@ -1,8 +1,11 @@
 package com.linkvibes.groma
 
 import com.linkvibes.groma.data.FloorPlanStorage
+import com.linkvibes.groma.data.ProjectFileStore
+import com.linkvibes.groma.data.ProjectLoadOutcome
 import com.linkvibes.groma.data.ProjectRepository
 import com.linkvibes.groma.domain.geometry.FloorPlanOverlayMath
+import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.geometry.ScaleCalibrationResult
 import com.linkvibes.groma.domain.model.FloorPlanReference
 import com.linkvibes.groma.domain.model.HouseProject
@@ -10,6 +13,7 @@ import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
 import com.linkvibes.groma.domain.model.RoomModel
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +23,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -392,6 +397,150 @@ class FloorPlanOverlayTest {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun truncatedProjectsFile_createsBakBackup_doesNotOverwrite_andPreservesFloorPlans() = runTest {
+        val tmpDir = Files.createTempDirectory("groma_repo_corrupt_test").toFile()
+        try {
+            val storageFile = File(tmpDir, "groma_projects_v1.json")
+            val floorPlansDir = File(tmpDir, "floorplans").apply { mkdirs() }
+            val truncatedPayload = """[{"id":"p1","name":"Casa mia","rooms":[{"id":"r1","name":"Cuc"""
+            storageFile.writeText(truncatedPayload, Charsets.UTF_8)
+            val preciousPlan = File(floorPlansDir, "plan_user_important.jpg").apply {
+                writeText("precious-floorplan-bytes")
+            }
+
+            val store = ProjectFileStore(
+                storageFile = storageFile,
+                floorPlansDir = floorPlansDir,
+                json = json,
+                readBytesOrNull = { f -> if (f.exists()) f.readBytes() else null },
+                writeBytesAtomic = { f, bytes ->
+                    val tmp = File(f.parentFile, "${f.name}.tmp")
+                    tmp.writeBytes(bytes)
+                    Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            )
+
+            val outcome = store.loadOrSeed { ProjectRepository.createDemoApartment() }
+            assertTrue("Truncated JSON must yield Corrupted outcome, got $outcome", outcome is ProjectLoadOutcome.Corrupted)
+            val corrupted = outcome as ProjectLoadOutcome.Corrupted
+            assertTrue("Warning message must be non-blank", corrupted.warningMessageIt.isNotBlank())
+            assertTrue("Backup groma_projects_v1.bak must exist", store.backupFile.exists())
+            assertEquals("Backup must keep exact truncated bytes", truncatedPayload, store.backupFile.readText(Charsets.UTF_8))
+            assertEquals("Original file must NOT be overwritten with demo", truncatedPayload, storageFile.readText(Charsets.UTF_8))
+            assertTrue("Floor plan JPEG must NOT be deleted when archive is corrupted", preciousPlan.exists())
+
+            // Also verify persist() returns an error string (never silently swallows) when write fails
+            val failingStore = ProjectFileStore(
+                storageFile = File(tmpDir, "unwritable_dir").apply { mkdirs() },
+                floorPlansDir = floorPlansDir,
+                json = json,
+                readBytesOrNull = { null },
+                writeBytesAtomic = { _, _ -> throw java.io.IOException("Disk full") }
+            )
+            val persistErr = failingStore.persist(listOf(ProjectRepository.createDemoApartment()))
+            assertNotNull("Persist failure must surface an error message", persistErr)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun missingProjectsFile_seedsDemoOnce_andValidLoadPreservesUserData() = runTest {
+        val tmpDir = Files.createTempDirectory("groma_repo_seed_test").toFile()
+        try {
+            val storageFile = File(tmpDir, "groma_projects_v1.json")
+            val floorPlansDir = File(tmpDir, "floorplans").apply { mkdirs() }
+            val strayOrphan = File(floorPlansDir, "plan_stray.jpg").apply { writeText("old") }
+
+            val store = ProjectFileStore(
+                storageFile = storageFile,
+                floorPlansDir = floorPlansDir,
+                json = json,
+                readBytesOrNull = { f -> if (f.exists()) f.readBytes() else null },
+                writeBytesAtomic = { f, bytes ->
+                    val tmp = File(f.parentFile, "${f.name}.tmp")
+                    tmp.writeBytes(bytes)
+                    Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            )
+
+            // File does not exist -> seeds demo and cleans stray orphan
+            val seeded = store.loadOrSeed { ProjectRepository.createDemoApartment() }
+            assertTrue(seeded is ProjectLoadOutcome.SeededDemo)
+            assertTrue(storageFile.exists())
+            assertFalse("Stray orphan should be cleaned on clean seed", strayOrphan.exists())
+            assertFalse("No .bak file on healthy seed", store.backupFile.exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun savedRoomAlignment_keepsFloorPlanAlignedToEveryRoomCorner() {
+        // Anisotropic floor plan image (1600x1200 px, sx=0.009 m/px, sy=0.011 m/px)
+        val initialRef = FloorPlanReference(
+            imageFileName = "plan_test.jpg",
+            imageWidthPx = 1600,
+            imageHeightPx = 1200,
+            metersPerPixel = 0.010f,
+            metersPerPixelX = 0.009f,
+            metersPerPixelY = 0.011f,
+            opacity = 0.6f
+        )
+
+        // User traces an L-shape tilted by 23° directly over specific pixels of the floor plan
+        val rad23 = 23.0 * PI / 180.0
+        val c = cos(rad23).toFloat()
+        val s = sin(rad23).toFloat()
+        val baseL = listOf(
+            Point2D(0f, 0f), Point2D(5f, 0f), Point2D(5f, 2f),
+            Point2D(3f, 2f), Point2D(3f, 4f), Point2D(0f, 4f)
+        )
+        // Place tilted room at an arbitrary non-zero offset on the floor plan sheet
+        val tracedWorldCorners = baseL.map { p ->
+            RoomGeometryEngine.roundToCm(
+                Point2D(
+                    x = (p.x * c - p.y * s) - 1.85f,
+                    y = (p.x * s + p.y * c) - 1.40f
+                )
+            )
+        }
+        // Record the exact pixel on the floor plan image lying under each traced corner before save
+        val tracedPixelsOnPlan = tracedWorldCorners.map { corner ->
+            FloorPlanOverlayMath.roomMetersToPlanPixel(corner, initialRef)!!
+        }
+
+        // Save room -> rotates & translates corners so wall 0 aligns with X/Y axes
+        val aligned = RoomGeometryEngine.alignRoomToFirstWallAxesWithTransform(tracedWorldCorners)
+        val savedRef = initialRef.copy(
+            rotationDeg = aligned.rotationDeg,
+            offsetX = aligned.translationX,
+            offsetY = aligned.translationY
+        )
+
+        // Verify EVERY corner of the saved room still lands on the EXACT same pixel of the floor plan!
+        assertEquals(tracedWorldCorners.size, aligned.corners.size)
+        for (i in aligned.corners.indices) {
+            val savedCorner = aligned.corners[i]
+            val mappedRoomPt = FloorPlanOverlayMath.planPixelToRoomMeters(tracedPixelsOnPlan[i], savedRef)
+            assertEquals("Corner $i X must match floor plan point", savedCorner.x, mappedRoomPt.x, 0.015f)
+            assertEquals("Corner $i Y must match floor plan point", savedCorner.y, mappedRoomPt.y, 0.015f)
+
+            val mappedPixelBack = FloorPlanOverlayMath.roomMetersToPlanPixel(savedCorner, savedRef)!!
+            // 1 cm rounding corresponds to <= 1.2 px at 0.009 m/px
+            assertEquals("Corner $i pixel U round-trip", tracedPixelsOnPlan[i].x, mappedPixelBack.x, 1.5f)
+            assertEquals("Corner $i pixel V round-trip", tracedPixelsOnPlan[i].y, mappedPixelBack.y, 1.5f)
+        }
+
+        // Verify default values (0f) when decoding a JSON without rotationDeg/offsetX/offsetY
+        val oldPlanJson = """{"imageFileName":"p.jpg","imageWidthPx":1000,"imageHeightPx":800,"metersPerPixel":0.01}"""
+        val decodedRef = json.decodeFromString<FloorPlanReference>(oldPlanJson)
+        assertEquals(0f, decodedRef.rotationDeg, 1e-6f)
+        assertEquals(0f, decodedRef.offsetX, 1e-6f)
+        assertEquals(0f, decodedRef.offsetY, 1e-6f)
     }
 
     @Test

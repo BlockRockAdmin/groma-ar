@@ -1,6 +1,7 @@
 package com.linkvibes.groma.data
 
 import android.content.Context
+import android.util.AtomicFile
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.FurnitureItem
 import com.linkvibes.groma.domain.model.FurnitureType
@@ -11,56 +12,181 @@ import com.linkvibes.groma.domain.model.Point2D
 import com.linkvibes.groma.domain.model.RoomCategory
 import com.linkvibes.groma.domain.model.RoomModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.FileOutputStream
+
+sealed interface ProjectLoadOutcome {
+    data class Loaded(val projects: List<HouseProject>) : ProjectLoadOutcome
+    data class SeededDemo(val projects: List<HouseProject>, val persistErrorIt: String?) : ProjectLoadOutcome
+    data class Corrupted(val backupFile: File, val warningMessageIt: String) : ProjectLoadOutcome
+}
+
+/**
+ * Crash-safe, Mutex-serialized project file store:
+ * - Atomic writes (Android AtomicFile in production, atomic replace in JVM tests).
+ * - Seeds demo ONLY when the storage file does not exist.
+ * - On read/parse failure of an existing file: copies damaged file to `groma_projects_v1.bak`,
+ *   NEVER overwrites the original file, NEVER runs floor plan orphan cleanup, and surfaces an
+ *   explicit Italian warning message.
+ * - Never swallows write errors silently.
+ */
+internal class ProjectFileStore(
+    private val storageFile: File,
+    private val floorPlansDir: File,
+    private val json: Json,
+    private val readBytesOrNull: (File) -> ByteArray?,
+    private val writeBytesAtomic: (File, ByteArray) -> Unit
+) {
+    private val writeMutex = Mutex()
+    val backupFile: File = File(storageFile.parentFile, "groma_projects_v1.bak")
+
+    suspend fun loadOrSeed(demoFactory: () -> HouseProject): ProjectLoadOutcome = writeMutex.withLock {
+        val rawBytes = try {
+            readBytesOrNull(storageFile)
+        } catch (_: Exception) {
+            if (storageFile.exists()) {
+                runCatching { storageFile.copyTo(backupFile, overwrite = true) }
+            }
+            return@withLock ProjectLoadOutcome.Corrupted(
+                backupFile = backupFile,
+                warningMessageIt = "Archivio progetti illeggibile: salvata copia in groma_projects_v1.bak. Le piante locali non sono state eliminate."
+            )
+        }
+
+        if (rawBytes == null) {
+            val seeded = listOf(demoFactory())
+            val saveErr = writeProjectsLocked(seeded)
+            if (saveErr == null) {
+                val referenced = seeded
+                    .flatMap { p -> p.rooms.mapNotNull { it.backgroundPlan?.imageFileName } }
+                    .toSet()
+                FloorPlanStorage.deleteOrphanFilesInDir(floorPlansDir, referenced)
+            }
+            return@withLock ProjectLoadOutcome.SeededDemo(seeded, saveErr)
+        }
+
+        return@withLock try {
+            val decoded = json.decodeFromString<List<HouseProject>>(rawBytes.toString(Charsets.UTF_8))
+            val referenced = decoded
+                .flatMap { p -> p.rooms.mapNotNull { it.backgroundPlan?.imageFileName } }
+                .toSet()
+            FloorPlanStorage.deleteOrphanFilesInDir(floorPlansDir, referenced)
+            ProjectLoadOutcome.Loaded(decoded)
+        } catch (_: Exception) {
+            runCatching {
+                backupFile.parentFile?.mkdirs()
+                backupFile.writeBytes(rawBytes)
+            }
+            ProjectLoadOutcome.Corrupted(
+                backupFile = backupFile,
+                warningMessageIt = "Archivio progetti danneggiato: salvata copia in groma_projects_v1.bak. Le piante locali non sono state eliminate."
+            )
+        }
+    }
+
+    suspend fun persist(projects: List<HouseProject>): String? = writeMutex.withLock {
+        writeProjectsLocked(projects)
+    }
+
+    private fun writeProjectsLocked(projects: List<HouseProject>): String? = try {
+        val bytes = json.encodeToString(projects).toByteArray(Charsets.UTF_8)
+        writeBytesAtomic(storageFile, bytes)
+        null
+    } catch (_: Exception) {
+        "Errore nel salvataggio locale dei progetti: controlla lo spazio disponibile sul dispositivo."
+    }
+}
 
 class ProjectRepository(context: Context) {
 
     private val appContext = context.applicationContext
     private val storageFile = File(appContext.filesDir, "groma_projects_v1.json")
+    private val floorPlansDir = File(appContext.filesDir, "floorplans")
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
+    private val fileStore = ProjectFileStore(
+        storageFile = storageFile,
+        floorPlansDir = floorPlansDir,
+        json = json,
+        readBytesOrNull = { file ->
+            val atomic = AtomicFile(file)
+            try {
+                atomic.readFully()
+            } catch (_: FileNotFoundException) {
+                null
+            }
+        },
+        writeBytesAtomic = { file, bytes ->
+            file.parentFile?.mkdirs()
+            val atomic = AtomicFile(file)
+            var fos: FileOutputStream? = null
+            try {
+                fos = atomic.startWrite()
+                fos.write(bytes)
+                fos.flush()
+                atomic.finishWrite(fos)
+            } catch (e: Exception) {
+                if (fos != null) atomic.failWrite(fos)
+                throw e
+            }
+        }
+    )
+
+    @Volatile
+    private var archiveCorruptedOnLoad: Boolean = false
+
     private val _projects = MutableStateFlow<List<HouseProject>>(emptyList())
     val projects: StateFlow<List<HouseProject>> = _projects.asStateFlow()
 
-    suspend fun loadOrSeed() = withContext(Dispatchers.IO) {
-        val loaded = runCatching {
-            if (storageFile.exists()) {
-                json.decodeFromString<List<HouseProject>>(storageFile.readText())
-            } else {
-                null
-            }
-        }.getOrNull()
+    private val _storageErrors = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 4)
+    val storageErrors: SharedFlow<String> = _storageErrors.asSharedFlow()
 
-        val initial = if (loaded.isNullOrEmpty()) {
-            listOf(createDemoApartment())
-        } else {
-            loaded
+    suspend fun loadOrSeed() = withContext(Dispatchers.IO) {
+        when (val outcome = fileStore.loadOrSeed { createDemoApartment() }) {
+            is ProjectLoadOutcome.Loaded -> {
+                archiveCorruptedOnLoad = false
+                _projects.value = outcome.projects
+            }
+            is ProjectLoadOutcome.SeededDemo -> {
+                archiveCorruptedOnLoad = false
+                _projects.value = outcome.projects
+                outcome.persistErrorIt?.let { _storageErrors.tryEmit(it) }
+            }
+            is ProjectLoadOutcome.Corrupted -> {
+                archiveCorruptedOnLoad = true
+                // Keep in-memory list empty without overwriting the damaged file or touching floorplans/
+                _projects.value = emptyList()
+                _storageErrors.tryEmit(outcome.warningMessageIt)
+            }
         }
-        _projects.value = initial
-        persist(initial)
-        // Remove any orphan floorplan JPEGs not referenced by any loaded room (e.g. after a crash)
-        cleanupOrphanFloorPlanFiles(extraKeepFileNames = emptySet())
     }
 
     suspend fun cleanupOrphanFloorPlanFiles(extraKeepFileNames: Set<String> = emptySet()) =
         withContext(Dispatchers.IO) {
+            if (archiveCorruptedOnLoad) return@withContext
             val referenced = _projects.value
                 .flatMap { proj -> proj.rooms.mapNotNull { it.backgroundPlan?.imageFileName } }
                 .toSet() + extraKeepFileNames
             FloorPlanStorage.deleteOrphanFloorPlanFiles(appContext, referenced)
         }
 
-    suspend fun upsertProject(project: HouseProject) {
+    suspend fun upsertProject(project: HouseProject): Boolean {
         val updated = _projects.value.toMutableList()
         val idx = updated.indexOfFirst { it.id == project.id }
         val stamped = project.copy(updatedAtMillis = System.currentTimeMillis())
@@ -70,10 +196,10 @@ class ProjectRepository(context: Context) {
             updated.add(0, stamped)
         }
         _projects.value = updated
-        persist(updated)
+        return persist(updated)
     }
 
-    suspend fun deleteProject(projectId: String) {
+    suspend fun deleteProject(projectId: String): Boolean {
         val removed = _projects.value.firstOrNull { it.id == projectId }
         removed?.rooms?.forEach { room ->
             FloorPlanStorage.deleteFloorPlanFile(appContext, room.backgroundPlan?.imageFileName)
@@ -81,7 +207,7 @@ class ProjectRepository(context: Context) {
         val updated = _projects.value.filterNot { it.id == projectId }
         val safe = if (updated.isEmpty()) listOf(createDemoApartment()) else updated
         _projects.value = safe
-        persist(safe)
+        return persist(safe)
     }
 
     suspend fun addRoomToProject(projectId: String, room: RoomModel): HouseProject? {
@@ -131,9 +257,13 @@ class ProjectRepository(context: Context) {
     fun exportProjectJson(project: HouseProject): String =
         serializeProjectForExport(project, json)
 
-    private suspend fun persist(list: List<HouseProject>) = withContext(Dispatchers.IO) {
-        runCatching {
-            storageFile.writeText(json.encodeToString(list))
+    private suspend fun persist(list: List<HouseProject>): Boolean = withContext(Dispatchers.IO) {
+        val err = fileStore.persist(list)
+        if (err != null) {
+            _storageErrors.tryEmit(err)
+            false
+        } else {
+            true
         }
     }
 

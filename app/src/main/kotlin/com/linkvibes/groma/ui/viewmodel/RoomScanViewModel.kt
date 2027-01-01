@@ -115,6 +115,11 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch {
+            repository.storageErrors.collect { err ->
+                _uiState.update { it.copy(statusBanner = err) }
+            }
+        }
+        viewModelScope.launch {
             repository.loadOrSeed()
         }
         refreshCapabilities()
@@ -1088,7 +1093,10 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         }
         // Rotate saved room so wall 0 lies parallel to the X/Y axes (keeps blueprint straight
         // and ensures 2D X/Y 90° corner snapping works seamlessly on ARCore scans too).
-        val normalized = RoomGeometryEngine.alignRoomToFirstWallAxes(s.corners)
+        // Also record the exact (rotationDeg, translationX, translationY) in FloorPlanReference so
+        // every saved room corner stays aligned to the exact same point on the background floor plan!
+        val aligned = RoomGeometryEngine.alignRoomToFirstWallAxesWithTransform(s.corners)
+        val normalized = aligned.corners
         val isRealArScan = s.mode == ScannerMode.ARCORE &&
             s.arCornerCount >= 3 &&
             s.arCornerCount == s.corners.size
@@ -1102,7 +1110,14 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         // Attach manual background plan ONLY when saving a Manual Drawing room;
         // in ARCore mode keep any loaded manual floorPlanOverlay untouched for when returning to Manual.
         val savedPlanRef = if (s.mode == ScannerMode.MANUAL) {
-            s.floorPlanOverlay?.let { ov -> ov.reference.copy(opacity = ov.opacity) }
+            s.floorPlanOverlay?.let { ov ->
+                ov.reference.copy(
+                    opacity = ov.opacity,
+                    rotationDeg = aligned.rotationDeg,
+                    offsetX = aligned.translationX,
+                    offsetY = aligned.translationY
+                )
+            }
         } else {
             null
         }

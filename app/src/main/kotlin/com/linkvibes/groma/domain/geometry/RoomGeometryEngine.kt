@@ -280,27 +280,43 @@ object RoomGeometryEngine {
             y = (p.y * 100f).roundToInt() / 100f
         )
 
+    data class AlignedRoomResult(
+        val corners: List<Point2D>,
+        val rotationDeg: Float,
+        val translationX: Float,
+        val translationY: Float
+    )
+
     /**
      * Rotates [corners] rigidly around the 1st corner so the first wall (`corners[0] -> corners[1]`)
      * becomes strictly parallel to the nearest cardinal axis (X or Y, rotating at most ±45°), then
      * translates the bounding box to (0, 0) and rounds to centimeters.
-     * Ensures saved ARCore rooms render straight on the blueprint and work with X/Y 90° snapping.
+     * Returns both the aligned corners AND the exact rigid transform `(rotationDeg, translationX,
+     * translationY)` around the origin (`p_saved = R(rotationDeg) * p_raw + (translationX, translationY)`)
+     * so any background floor plan stays mathematically locked to every saved room corner.
      */
-    fun alignRoomToFirstWallAxes(corners: List<Point2D>): List<Point2D> {
-        if (corners.size < 2) return corners
+    fun alignRoomToFirstWallAxesWithTransform(corners: List<Point2D>): AlignedRoomResult {
+        if (corners.size < 2) {
+            return AlignedRoomResult(corners, rotationDeg = 0f, translationX = 0f, translationY = 0f)
+        }
         val c0 = corners[0]
         val c1 = corners[1]
         val dx = (c1.x - c0.x).toDouble()
         val dy = (c1.y - c0.y).toDouble()
         val len = hypot(dx, dy)
-        val aligned = if (len >= 1e-4) {
+
+        val deltaRot: Double
+        val cosR: Double
+        val sinR: Double
+        val rotated: List<Point2D>
+        if (len >= 1e-4) {
             val angleRad = atan2(dy, dx)
             val halfPi = PI * 0.5
             val nearestAxisRad = (angleRad / halfPi).roundToInt() * halfPi
-            val deltaRot = nearestAxisRad - angleRad
-            val cosR = cos(deltaRot)
-            val sinR = sin(deltaRot)
-            corners.map { p ->
+            deltaRot = nearestAxisRad - angleRad
+            cosR = cos(deltaRot)
+            sinR = sin(deltaRot)
+            rotated = corners.map { p ->
                 val px = (p.x - c0.x).toDouble()
                 val py = (p.y - c0.y).toDouble()
                 val rx = px * cosR - py * sinR
@@ -311,13 +327,29 @@ object RoomGeometryEngine {
                 )
             }
         } else {
-            corners
+            deltaRot = 0.0
+            cosR = 1.0
+            sinR = 0.0
+            rotated = corners.map { Point2D(it.x - c0.x, it.y - c0.y) }
         }
-        val bounds = computeBounds(aligned)
-        return aligned.map { p ->
+
+        val bounds = computeBounds(rotated)
+        val normalized = rotated.map { p ->
             roundToCm(Point2D(p.x - bounds.minX, p.y - bounds.minY))
         }
+        // Combined origin-based transform: p_saved = R(deltaRot) * p_raw + (tx, ty)
+        val tx = (-c0.x.toDouble() * cosR + c0.y.toDouble() * sinR - bounds.minX.toDouble()).toFloat()
+        val ty = (-c0.x.toDouble() * sinR - c0.y.toDouble() * cosR - bounds.minY.toDouble()).toFloat()
+        return AlignedRoomResult(
+            corners = normalized,
+            rotationDeg = Math.toDegrees(deltaRot).toFloat(),
+            translationX = tx,
+            translationY = ty
+        )
     }
+
+    fun alignRoomToFirstWallAxes(corners: List<Point2D>): List<Point2D> =
+        alignRoomToFirstWallAxesWithTransform(corners).corners
 
     /**
      * Adjusts the length of wall [wallIndex] cleanly by shifting endpoint (wallIndex + 1) along the

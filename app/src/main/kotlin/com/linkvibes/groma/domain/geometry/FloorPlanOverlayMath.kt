@@ -1,5 +1,6 @@
 package com.linkvibes.groma.domain.geometry
 
+import com.linkvibes.groma.domain.model.FloorPlanReference
 import com.linkvibes.groma.domain.model.Point2D
 import kotlin.math.PI
 import kotlin.math.abs
@@ -294,5 +295,43 @@ object FloorPlanOverlayMath {
             width = screenW,
             height = screenH
         )
+    }
+
+    /**
+     * Maps a pixel coordinate `(u, v)` on a saved background floor plan into the saved room's
+     * local metric coordinates, applying the exact `(rotationDeg, offsetX, offsetY)` recorded when
+     * `alignRoomToFirstWallAxesWithTransform` rotated and normalized the room on save.
+     */
+    fun planPixelToRoomMeters(pixel: Point2D, reference: FloorPlanReference): Point2D {
+        val sx = reference.effectiveMetersPerPixelX.toDouble()
+        val sy = reference.effectiveMetersPerPixelY.toDouble()
+        val planX = (pixel.x.toDouble() - reference.imageWidthPx * 0.5) * sx
+        val planY = (pixel.y.toDouble() - reference.imageHeightPx * 0.5) * sy
+        val rad = reference.rotationDeg.toDouble() * PI / 180.0
+        val cosR = cos(rad)
+        val sinR = sin(rad)
+        val rx = planX * cosR - planY * sinR + reference.offsetX.toDouble()
+        val ry = planX * sinR + planY * cosR + reference.offsetY.toDouble()
+        return Point2D(rx.toFloat(), ry.toFloat())
+    }
+
+    /**
+     * Inverse of [planPixelToRoomMeters]: maps a saved room corner `(x, y)` in meters back to its
+     * exact pixel coordinate `(u, v)` on the saved background floor plan image.
+     */
+    fun roomMetersToPlanPixel(roomPoint: Point2D, reference: FloorPlanReference): Point2D? {
+        val sx = reference.effectiveMetersPerPixelX.toDouble()
+        val sy = reference.effectiveMetersPerPixelY.toDouble()
+        if (sx <= 1e-9 || sy <= 1e-9) return null
+        val tx = roomPoint.x.toDouble() - reference.offsetX.toDouble()
+        val ty = roomPoint.y.toDouble() - reference.offsetY.toDouble()
+        val rad = -reference.rotationDeg.toDouble() * PI / 180.0
+        val cosR = cos(rad)
+        val sinR = sin(rad)
+        val planX = tx * cosR - ty * sinR
+        val planY = tx * sinR + ty * cosR
+        val u = planX / sx + reference.imageWidthPx * 0.5
+        val v = planY / sy + reference.imageHeightPx * 0.5
+        return Point2D(u.toFloat(), v.toFloat())
     }
 }

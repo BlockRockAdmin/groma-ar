@@ -35,8 +35,13 @@ Le schermate mostrano l'appartamento di esempio incluso nell'app, non un rilievo
 - **Giroscopio anti-strappo e menu singolo:** `GyroMotionGuard` avvisa in caso di rotazioni brusche; con lo scanner ARCore aperto la barra inferiore di navigazione è nascosta e si esce dalla **`X`** in alto a sinistra (con conferma se ci sono angoli non salvati).
 - **Allineamento automatico al salvataggio:** al salvataggio la stanza viene ruotata rigidamente affinché la 1ª parete sia parallela agli assi X/Y, così la pianta esce dritta e lo snap 90° in modifica 2D funziona anche sui rilievi AR.
 
-### 2. Disegno Manuale
-- Griglia metrica 2D dedicata (passo 0,5 m / 1,0 m, arrotondamento a 10 cm) senza alcuna simulazione AR: attiva automaticamente sui dispositivi senza ARCore o selezionabile dalle opzioni dello scanner. Gli angoli manuali restano conservati al cambio scheda.
+### 2. Disegno Manuale e «Carica pianta»
+- **Lavagna metrica 2D dedicata** (passo 0,5 m / 1,0 m, arrotondamento a 10 cm senza pianta di sfondo) senza alcuna simulazione AR: attiva automaticamente sui dispositivi senza ARCore o selezionabile dalle opzioni dello scanner. Gli angoli manuali e la pianta caricata restano conservati passando tra Disegno Manuale e ARCore.
+- **«Carica pianta» (immagine o PDF):**
+  - Importa una foto dal **Photo Picker** di Android oppure un **PDF** (con scelta della pagina tramite `PdfRenderer`), senza permessi aggiuntivi e senza rete. I PDF aprono direttamente il passo **Imposta scala**.
+  - **Come fotografare bene una pianta su carta:** scatta la **foto dall'alto** tenendo **tutto il foglio nell'inquadratura**. Se la foto è inclinata, tocca i 4 angoli del foglio per raddrizzarla e inserisci la misura reale di **due pareti perpendicolari** (consigliate le più lunghe) così da recuperare le proporzioni corrette in entrambe le direzioni. Con PDF o immagini già dritte la seconda parete è facoltativa (con avviso se le due scale differiscono oltre il 3%).
+  - **Tracciamento di precisione:** la pianta scorre sotto la griglia seguendo zoom e pan, con **trasparenza regolabile**, pulsante **Mostra/Nascondi** e arrotondamento automatico a **1 cm** (lo Snap 90° resta attivo).
+  - **Solo sul telefono:** l'immagine della pianta viene salvata solo nella memoria privata dell'app (`filesDir`), **non entra mai nell'export JSON** e viene eliminata automaticamente insieme alla stanza o al progetto.
 
 ### 3. Planimetria 2D e modalità «Modifica»
 - **Calibrazione rapida:** regola ogni parete a passi di ±10 cm (`updateWallLength` mantiene gli angoli a 90° su qualsiasi stanza con `n ≥ 4`, inclusi rettangoli, stanze a L e stanze a U) e aggiungi porte o finestre.
@@ -64,6 +69,7 @@ Le schermate mostrano l'appartamento di esempio incluso nell'app, non un rilievo
 | **Scanner AR** | `Scrivi misura` · `Chiudi a 90°` | Inserisce una lunghezza esatta col metro sulla guida o chiude automaticamente l'angolo mancante |
 | **Scanner AR** | Tocco su angolo `1, 2, 3…` | Apre **Riparti da qui** (taglia i successivi) e **Riallinea** (corregge deriva su tutti gli ancoraggi) |
 | **Scanner AR** | Opzioni (`Tune`) | Passa a Disegno Manuale, slider altezza soffitto (manuale), Snap 90°, `+ Porta`, `+ Finestra`, Azzera |
+| **Disegno Manuale** | `Carica pianta` (Foto / PDF) | Importa foto o PDF (scelta pagina), raddrizza 4 angoli, scala su 2 pareti perpendicolari, overlay trasparente a 1 cm |
 | **Planimetria 2D** | `Modifica` / `Fine` | Attiva trascinamento pareti parallele, trascinamento angoli, `+ Angolo`, Elimina, `Raddrizza a 90°`, `Annulla` |
 | **Modello 3D** | 1 dito / 2 dita · Preset | Orbita (anche dall'alto), zoom/rotazione, preset *Frontale* / *Isometrica* / *Dall'Alto*, toggle Arredi/Soffitto/Orbita |
 
