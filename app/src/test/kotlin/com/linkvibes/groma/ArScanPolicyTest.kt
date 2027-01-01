@@ -13,6 +13,7 @@ import com.linkvibes.groma.ar.GuideMode
 import com.linkvibes.groma.ar.GuideRayResult
 import com.linkvibes.groma.ar.MergedCornerSlot
 import com.linkvibes.groma.ar.evaluateClosingWall90Deviation
+import com.linkvibes.groma.ar.evaluateNearlyOrthoSaveCheck
 import com.linkvibes.groma.ar.mergeManualAndAutoCorners
 import com.linkvibes.groma.ar.rebuildCornersFromAnchors
 import com.linkvibes.groma.ar.shiftCornersForRealignment
@@ -917,5 +918,56 @@ class ArScanPolicyTest {
         )
         assertEquals(ScannerMode.MANUAL, arCoreLost.mode)
         assertTrue(arCoreLost.snap90Enabled)
+    }
+
+    @Test
+    fun nearlyOrthoSaveCheck_8Corners15DegClosingInLibero_returnsSquaredAndMaxShiftCm() {
+        // Real Fold8 case: 8-corner room captured in «Libero» where walls 0..6 are orthogonal
+        // (within a few degrees) and the closing wall 7->0 skews ~15°!
+        val eightCornersSkewed = listOf(
+            Point2D(0.00f, 0.00f),
+            Point2D(5.00f, 0.00f),
+            Point2D(5.00f, 2.00f),
+            Point2D(4.00f, 2.00f),
+            Point2D(4.00f, 3.00f),
+            Point2D(2.50f, 3.00f),
+            Point2D(2.50f, 4.00f),
+            Point2D(1.07f, 4.00f) // closing wall (1.07, 4.00) -> (0, 0): atan(1.07/4.0) ≈ 14.97°
+        )
+
+        val check = evaluateNearlyOrthoSaveCheck(eightCornersSkewed)
+        assertNotNull("8-corner 15° skewed room must trigger save dialog in Libero too", check)
+        assertEquals(14.97f, check!!.maxWallDeviationDeg, 0.5f)
+        assertNotNull("Must provide 90°-squared candidate", check.squaredCorners)
+        val squared = check.squaredCorners!!
+        assertEquals(8, squared.size)
+        assertFalse(RoomGeometryEngine.hasSelfIntersection(squared, closed = true))
+        // Corner 7 moves from (1.07, 4.00) to (0.00, 4.00) -> max shift = 1.07 m (107 cm)
+        assertEquals(1.07f, check.maxCornerShiftMeters, 0.03f)
+        assertEquals(0.00f, squared.last().x, 0.02f)
+        assertEquals(4.00f, squared.last().y, 0.02f)
+
+        // All walls of squared room must now be within 1° of 90°
+        val recheck = evaluateNearlyOrthoSaveCheck(squared)
+        assertNull("Squared room must pass cleanly with zero warning", recheck)
+
+        // Intentional non-orthogonal room with a 45° diagonal wall (> 20°) -> must NOT trigger
+        val roomWith45Diagonal = listOf(
+            Point2D(0f, 0f),
+            Point2D(4f, 0f),
+            Point2D(4f, 2f),
+            Point2D(2f, 4f), // 45° wall!
+            Point2D(0f, 4f)
+        )
+        assertNull("Room with intentional 45° wall must not prompt squaring", evaluateNearlyOrthoSaveCheck(roomWith45Diagonal))
+
+        // Crisp room with all walls <= 5° -> must NOT trigger
+        val crispRoom = listOf(
+            Point2D(0f, 0f),
+            Point2D(4f, 0f),
+            Point2D(4f, 3f),
+            Point2D(0.10f, 3f) // ~1.9°
+        )
+        assertNull("Room within 5° must not prompt squaring", evaluateNearlyOrthoSaveCheck(crispRoom))
     }
 }

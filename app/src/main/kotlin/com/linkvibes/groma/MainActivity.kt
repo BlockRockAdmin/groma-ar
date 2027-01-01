@@ -216,7 +216,7 @@ private fun RoomScanApp(
                     onSetFloorPlanOpacity = viewModel::setFloorPlanOverlayOpacity,
                     onRemoveManualFloorPlan = viewModel::removeManualFloorPlanOverlay,
                     onShowMessage = viewModel::showTransientMessage,
-                    onSaveRoom = viewModel::saveScannedRoom,
+                    onSaveRoom = { override -> viewModel.saveScannedRoom(override) },
                     onExitArScanner = { viewModel.selectTab(AppTab.PROJECTS) }
                 )
 

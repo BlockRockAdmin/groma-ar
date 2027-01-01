@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
@@ -330,7 +333,10 @@ fun FloorPlanCalibrationDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Column(
             modifier = Modifier
@@ -338,6 +344,7 @@ fun FloorPlanCalibrationDialog(
                 .background(Color(0xFF07080B))
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .imePadding()
         ) {
             // Top bar
             Row(
@@ -479,6 +486,7 @@ fun FloorPlanCalibrationDialog(
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 120.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .clip(RoundedCornerShape(18.dp))
@@ -626,16 +634,19 @@ fun FloorPlanCalibrationDialog(
                 }
             }
 
-            // Bottom action controls
+            // Bottom action controls (scrollable so «Applica pianta» stays reachable with keyboard open)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 360.dp)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 shape = RoundedCornerShape(22.dp),
                 color = palette.surfacePure
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     if (step == CalibrationStep.RECTIFY) {

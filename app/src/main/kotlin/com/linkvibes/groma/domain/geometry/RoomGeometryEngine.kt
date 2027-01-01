@@ -579,13 +579,13 @@ object RoomGeometryEngine {
                 candidate = raw,
                 existingCorners = squared,
                 snapEnabled = true,
-                angleToleranceDeg = 18f,
+                angleToleranceDeg = 20.5f,
                 closeSnapMeters = 0f,
                 relativeToFirstWall = true
             )
             squared.add(snap.point)
         }
-        // Also close the final corner at exact 90° with the first wall when within tolerance
+        // Also close the final corner at exact 90° with the first wall when within 20° tolerance
         if (squared.size >= 4) {
             val c0 = squared[0]
             val c1 = squared[1]
@@ -602,11 +602,13 @@ object RoomGeometryEngine {
                 val uPrevY = pDy / pLen
                 val uFirstX = fDx / fLen
                 val uFirstY = fDy / fLen
-                // When last edge is parallel to first wall, project c0 onto last edge so closing edge is 90°
-                if (abs(uPrevX * uFirstX + uPrevY * uFirstY) >= 0.95f) {
+                val alignDot = abs(uPrevX * uFirstX + uPrevY * uFirstY)
+                // Works when the final edge is either parallel (>=0.95) OR perpendicular (<=0.15) to wall 0
+                if (alignDot >= 0.95f || alignDot <= 0.15f) {
                     val t = (c0.x - prev.x) * uPrevX + (c0.y - prev.y) * uPrevY
                     val exactLast = roundToCm(Point2D(prev.x + t * uPrevX, prev.y + t * uPrevY))
-                    if (distance(exactLast, last) <= 0.40f &&
+                    val maxAllowedShift = maxOf(0.45f, distance(last, c0) * 0.40f)
+                    if (distance(exactLast, last) <= maxAllowedShift &&
                         distance(exactLast, prev) >= 0.25f &&
                         distance(exactLast, c0) >= 0.25f
                     ) {

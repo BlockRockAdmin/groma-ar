@@ -120,8 +120,10 @@ import com.linkvibes.groma.ar.CloseAt90Result
 import com.linkvibes.groma.ar.Guide90Solver
 import com.linkvibes.groma.ar.GuideMode
 import com.linkvibes.groma.ar.MotionStabilityState
+import com.linkvibes.groma.ar.NearlyOrthoSaveCheck
 import com.linkvibes.groma.ar.RaycastHitResult
 import com.linkvibes.groma.ar.evaluateClosingWall90Deviation
+import com.linkvibes.groma.ar.evaluateNearlyOrthoSaveCheck
 import com.linkvibes.groma.ar.mergeManualAndAutoCorners
 import com.linkvibes.groma.data.FloorPlanLoadResult
 import com.linkvibes.groma.data.FloorPlanStorage
@@ -175,7 +177,7 @@ fun ArScannerScreen(
     onSetFloorPlanOpacity: (Float) -> Unit,
     onRemoveManualFloorPlan: () -> Unit,
     onShowMessage: (String) -> Unit,
-    onSaveRoom: () -> Boolean,
+    onSaveRoom: (List<Point2D>?) -> Boolean,
     onExitArScanner: () -> Unit
 ) {
     val context = LocalContext.current
@@ -252,7 +254,7 @@ fun ArScannerScreen(
             onSetFloorPlanOpacity = onSetFloorPlanOpacity,
             onRemoveManualFloorPlan = onRemoveManualFloorPlan,
             onShowMessage = onShowMessage,
-            onSaveRoom = { onSaveRoom() }
+            onSaveRoom = { onSaveRoom(null) }
         )
     }
 }
@@ -377,7 +379,7 @@ private fun LiveArCoreScannerContent(
     onSelectGuideMode: (GuideMode) -> Unit,
     onSelectMode: (ScannerMode) -> Unit,
     onSetCeilingHeight: (Float) -> Unit,
-    onSaveRoom: () -> Boolean,
+    onSaveRoom: (List<Point2D>?) -> Boolean,
     onExitArScanner: () -> Unit
 ) {
     val palette = SpatialColors.current
@@ -397,7 +399,7 @@ private fun LiveArCoreScannerContent(
     var measureDirectionSign by remember { mutableFloatStateOf(1f) }
     var tappedCornerIdx by remember { mutableStateOf<Int?>(null) }
     var realigningCornerIdx by remember { mutableStateOf<Int?>(null) }
-    var pendingSkewedCloseSaveDeg by remember { mutableStateOf<Float?>(null) }
+    var pendingNearlyOrthoSave by remember { mutableStateOf<NearlyOrthoSaveCheck?>(null) }
 
     val isGuideActive = !scan.isClosed &&
         realigningCornerIdx == null &&
@@ -461,18 +463,37 @@ private fun LiveArCoreScannerContent(
     }
 
     fun requestSaveRoomWith90Guard() {
-        val in90Mode = scan.guideMode == GuideMode.ORTHO_90 || scan.snap90Enabled
         val canSaveBase = scan.corners.size >= 3 &&
             !RoomGeometryEngine.hasSelfIntersection(scan.corners, closed = true) &&
             RoomGeometryEngine.polygonArea(scan.corners) >= 0.10f
-        if (in90Mode && canSaveBase) {
-            val deviation = evaluateClosingWall90Deviation(scan.corners, maxDeviationDeg = 5.0f)
-            if (deviation != null && deviation.exceedsTolerance) {
-                pendingSkewedCloseSaveDeg = deviation.deviationDeg
+        if (canSaveBase) {
+            // Applies in ALL modes (90°, Dritto, AND Libero):
+            // if every wall is within 20° of the 1st wall's orthogonal axes and at least one exceeds 5°,
+            // offer «Raddrizza a 90°» (with max corner shift in cm), «Torna al rilievo», or «Salva così».
+            val nearlyOrtho = evaluateNearlyOrthoSaveCheck(
+                corners = scan.corners,
+                warnThresholdDeg = 5.0f,
+                maxOrthoRoomDeg = 20.0f
+            )
+            if (nearlyOrtho != null) {
+                pendingNearlyOrthoSave = nearlyOrtho
                 return
             }
+            // Fallback in explicit 90° mode when closing wall skews even beyond 20°
+            val in90Mode = scan.guideMode == GuideMode.ORTHO_90 || scan.snap90Enabled
+            if (in90Mode) {
+                val deviation = evaluateClosingWall90Deviation(scan.corners, maxDeviationDeg = 5.0f)
+                if (deviation != null && deviation.exceedsTolerance) {
+                    pendingNearlyOrthoSave = NearlyOrthoSaveCheck(
+                        maxWallDeviationDeg = deviation.deviationDeg,
+                        squaredCorners = null,
+                        maxCornerShiftMeters = 0f
+                    )
+                    return
+                }
+            }
         }
-        if (onSaveRoom()) commandBus.requestClearAnchors()
+        if (onSaveRoom(null)) commandBus.requestClearAnchors()
     }
 
     LaunchedEffect(scan.arPreviewSnap?.snappedToClose) {
@@ -1721,32 +1742,69 @@ private fun LiveArCoreScannerContent(
             )
         }
 
-        // Closing-wall > 5° warning in 90° mode before saving
-        pendingSkewedCloseSaveDeg?.let { devDeg ->
+        // Orthogonal-room save guard in ALL modes (90°, Dritto, AND Libero)
+        pendingNearlyOrthoSave?.let { check ->
+            val maxShiftCm = (check.maxCornerShiftMeters * 100f).roundToInt()
+            val canSquare = check.squaredCorners != null
             AlertDialog(
-                onDismissRequest = { pendingSkewedCloseSaveDeg = null },
-                title = { Text("La stanza non si chiude a 90°") },
+                onDismissRequest = { pendingNearlyOrthoSave = null },
+                title = { Text("Pareti leggermente fuori asse") },
                 text = {
-                    Text(
-                        text = "La stanza non si chiude a 90°: controlla il 1° angolo " +
-                            "(parete di chiusura fuori asse di ${devDeg.roundToInt()}°)."
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = { pendingSkewedCloseSaveDeg = null }
-                    ) {
-                        Text("Torna al rilievo")
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (canSquare) {
+                                "Almeno una parete devia di ${check.maxWallDeviationDeg.roundToInt()}° rispetto agli assi della 1ª parete."
+                            } else {
+                                "La stanza non si chiude a 90°: controlla il 1° angolo " +
+                                    "(parete di chiusura fuori asse di ${check.maxWallDeviationDeg.roundToInt()}°)."
+                            }
+                        )
+                        if (canSquare) {
+                            Text(
+                                text = "Con «Raddrizza a 90°» l'angolo che cambia di più si sposta di $maxShiftCm cm.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.inkPrimary
+                            )
+                        }
                     }
                 },
-                dismissButton = {
-                    TextButton(
-                        onClick = {
-                            pendingSkewedCloseSaveDeg = null
-                            if (onSaveRoom()) commandBus.requestClearAnchors()
-                        }
+                confirmButton = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Salva comunque", color = Color(0xFFD97706))
+                        if (canSquare) {
+                            Button(
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    val squared = check.squaredCorners
+                                    pendingNearlyOrthoSave = null
+                                    if (onSaveRoom(squared)) commandBus.requestClearAnchors()
+                                }
+                            ) {
+                                Text("Raddrizza a 90°")
+                            }
+                        }
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (canSquare) palette.surfaceSoft else palette.spatialBlue,
+                                contentColor = if (canSquare) palette.inkPrimary else palette.onPrimaryAccent
+                            ),
+                            onClick = { pendingNearlyOrthoSave = null }
+                        ) {
+                            Text("Torna al rilievo")
+                        }
+                        TextButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                pendingNearlyOrthoSave = null
+                                if (onSaveRoom(null)) commandBus.requestClearAnchors()
+                            }
+                        ) {
+                            Text("Salva così", color = Color(0xFFD97706))
+                        }
                     }
                 }
             )

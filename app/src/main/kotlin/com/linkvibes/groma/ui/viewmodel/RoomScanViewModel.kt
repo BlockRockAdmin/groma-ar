@@ -1117,15 +1117,16 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun saveScannedRoom(): Boolean {
+    fun saveScannedRoom(overrideCorners: List<Point2D>? = null): Boolean {
         val state = _uiState.value
         val s = state.scan
         val projectId = state.activeProject?.id ?: return false
-        if (s.corners.size < 3) {
+        val effectiveCorners = overrideCorners ?: s.corners
+        if (effectiveCorners.size < 3) {
             _uiState.update { it.copy(statusBanner = "Servono almeno 3 angoli per salvare la stanza.") }
             return false
         }
-        if (RoomGeometryEngine.hasSelfIntersection(s.corners, closed = true)) {
+        if (RoomGeometryEngine.hasSelfIntersection(effectiveCorners, closed = true)) {
             _uiState.update {
                 it.copy(
                     statusBanner = "Impossibile salvare: il perimetro si auto-interseca. Usa Annulla o Reset per correggere gli angoli."
@@ -1133,7 +1134,7 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             }
             return false
         }
-        if (RoomGeometryEngine.polygonArea(s.corners) < 0.10f) {
+        if (RoomGeometryEngine.polygonArea(effectiveCorners) < 0.10f) {
             _uiState.update {
                 it.copy(statusBanner = "Impossibile salvare: superficie nulla o angoli allineati.")
             }
@@ -1143,11 +1144,11 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         // and ensures 2D X/Y 90° corner snapping works seamlessly on ARCore scans too).
         // Also record the exact (rotationDeg, translationX, translationY) in FloorPlanReference so
         // every saved room corner stays aligned to the exact same point on the background floor plan!
-        val aligned = RoomGeometryEngine.alignRoomToFirstWallAxesWithTransform(s.corners)
+        val aligned = RoomGeometryEngine.alignRoomToFirstWallAxesWithTransform(effectiveCorners)
         val normalized = aligned.corners
         val isRealArScan = s.mode == ScannerMode.ARCORE &&
             s.arCornerCount >= 3 &&
-            s.arCornerCount == s.corners.size
+            s.arCornerCount == effectiveCorners.size
         val realDepth = if (isRealArScan) s.realDepthSamplesCount else 0
 
         val defaultName = if (isRealArScan) {

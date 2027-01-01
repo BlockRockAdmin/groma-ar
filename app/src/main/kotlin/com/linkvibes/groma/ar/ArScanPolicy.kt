@@ -3,6 +3,7 @@ package com.linkvibes.groma.ar
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.Point2D
+import com.linkvibes.groma.domain.model.RoomModel
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.hypot
@@ -516,6 +517,12 @@ data class ClosingWallDeviation(
     val exceedsTolerance: Boolean
 )
 
+data class NearlyOrthoSaveCheck(
+    val maxWallDeviationDeg: Float,
+    val squaredCorners: List<Point2D>?,
+    val maxCornerShiftMeters: Float
+)
+
 /**
  * Pure 2D planar (x, z) guide solver for ARCore scanning behind furniture/obstacles.
  *
@@ -765,6 +772,76 @@ fun evaluateClosingWall90Deviation(
     return ClosingWallDeviation(
         deviationDeg = deviationDeg,
         exceedsTolerance = deviationDeg > maxDeviationDeg
+    )
+}
+
+/**
+ * Evaluates a room before saving in ANY scanner mode (90°, Dritto, OR Libero):
+ * - Checks every wall `i -> (i + 1) % n` (including the closing wall!) against the 1st wall's
+ *   orthogonal axes (`u0` parallel or `v0` perpendicular).
+ * - If ALL walls are within [maxOrthoRoomDeg] (20°) of the 1st wall's axes (rectilinear room)
+ *   AND at least one wall deviates by more than [warnThresholdDeg] (5°):
+ *   Returns a [NearlyOrthoSaveCheck] with the 90°-squared candidate and the maximum corner
+ *   displacement in meters so the user can choose «Raddrizza a 90°», «Torna al rilievo», or «Salva così».
+ * - Returns null if the room intentionally has non-orthogonal walls (> 20°) or all walls are <= 5°.
+ */
+fun evaluateNearlyOrthoSaveCheck(
+    corners: List<Point2D>,
+    warnThresholdDeg: Float = 5.0f,
+    maxOrthoRoomDeg: Float = 20.0f
+): NearlyOrthoSaveCheck? {
+    val n = corners.size
+    if (n < 3) return null
+    val c0 = corners[0]
+    val c1 = corners[1]
+    val fDx = c1.x - c0.x
+    val fDz = c1.y - c0.y
+    val fLen = hypot(fDx, fDz)
+    if (fLen < 0.05f) return null
+    val u0x = fDx / fLen
+    val u0z = fDz / fLen
+    val v0x = -u0z
+    val v0z = u0x
+
+    var maxDevDeg = 0f
+    for (i in 0 until n) {
+        val a = corners[i]
+        val b = corners[(i + 1) % n]
+        val dx = b.x - a.x
+        val dz = b.y - a.y
+        val len = hypot(dx, dz)
+        if (len < 0.05f) continue
+        val ux = dx / len
+        val uz = dz / len
+        val cosAlign = maxOf(
+            abs(ux * u0x + uz * u0z),
+            abs(ux * v0x + uz * v0z)
+        ).coerceIn(0f, 1f)
+        val deg = Math.toDegrees(acos(cosAlign.toDouble())).toFloat()
+        if (deg > maxOrthoRoomDeg) {
+            // Room has an intentional diagonal/non-orthogonal wall (> 20°) -> do not nag
+            return null
+        }
+        if (deg > maxDevDeg) maxDevDeg = deg
+    }
+
+    if (maxDevDeg <= warnThresholdDeg) return null
+
+    val tempRoom = RoomModel(name = "", corners = corners)
+    val squared = RoomGeometryEngine.squareUpRoomTo90(tempRoom).corners
+    val canSquare = squared.size == corners.size &&
+        squared != corners &&
+        !RoomGeometryEngine.hasSelfIntersection(squared, closed = true) &&
+        RoomGeometryEngine.polygonArea(squared) >= 0.20f
+    val maxShift = if (canSquare) {
+        corners.indices.maxOf { idx -> RoomGeometryEngine.distance(corners[idx], squared[idx]) }
+    } else {
+        0f
+    }
+    return NearlyOrthoSaveCheck(
+        maxWallDeviationDeg = maxDevDeg,
+        squaredCorners = if (canSquare) squared else null,
+        maxCornerShiftMeters = maxShift
     )
 }
 
