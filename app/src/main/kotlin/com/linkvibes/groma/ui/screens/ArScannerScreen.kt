@@ -1871,7 +1871,7 @@ private fun ManualDrawingContent(
                             FloorPlanStorage.renderPdfPage(context, uri, pageIndex = 0)
                         }
                         when (rendered) {
-                            is FloorPlanLoadResult.Success -> pendingCalibrationBitmap = rendered.bitmap to false
+                            is FloorPlanLoadResult.Success -> pendingCalibrationBitmap = rendered.bitmap to true
                             is FloorPlanLoadResult.Error -> onShowMessage(rendered.messageIt)
                         }
                     } else {
@@ -2161,13 +2161,14 @@ private fun ManualDrawingContent(
 
                     fun worldToPx(p: Point2D) = Offset(ox + p.x * pxPerMeter, oy + p.y * pxPerMeter)
 
-                    // Tappa A #5: Draw calibrated floor plan UNDER the metric grid, locked to zoom & pan
+                    // Tappa A #5: Draw calibrated floor plan UNDER the metric grid using (sx, sy), locked to zoom & pan
                     val bgImg = loadedOverlayImage
                     if (overlay != null && overlay.visible && bgImg != null) {
                         val rect = FloorPlanOverlayMath.computeOverlayScreenRect(
                             imageWidthPx = overlay.reference.imageWidthPx,
                             imageHeightPx = overlay.reference.imageHeightPx,
-                            metersPerPixel = overlay.reference.metersPerPixel,
+                            metersPerPixelX = overlay.reference.effectiveMetersPerPixelX,
+                            metersPerPixelY = overlay.reference.effectiveMetersPerPixelY,
                             pxPerMeter = pxPerMeter,
                             originX = ox,
                             originY = oy
@@ -2397,7 +2398,7 @@ private fun ManualDrawingContent(
                         FloorPlanStorage.renderPdfPage(context, pdfUri, pageIndex = pageIndex)
                     }
                     when (rendered) {
-                        is FloorPlanLoadResult.Success -> pendingCalibrationBitmap = rendered.bitmap to false
+                        is FloorPlanLoadResult.Success -> pendingCalibrationBitmap = rendered.bitmap to true
                         is FloorPlanLoadResult.Error -> onShowMessage(rendered.messageIt)
                     }
                 }

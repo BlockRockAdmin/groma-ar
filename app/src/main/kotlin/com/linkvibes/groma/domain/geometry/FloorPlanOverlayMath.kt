@@ -1,10 +1,16 @@
 package com.linkvibes.groma.domain.geometry
 
 import com.linkvibes.groma.domain.model.Point2D
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 data class OverlayScreenRect(
     val left: Float,
@@ -12,6 +18,26 @@ data class OverlayScreenRect(
     val width: Float,
     val height: Float
 )
+
+data class ExifTransformSpec(
+    val rotationDeg: Float,
+    val postScaleX: Float = 1f,
+    val postScaleY: Float = 1f
+)
+
+sealed interface ScaleCalibrationResult {
+    data class Valid(
+        val metersPerPixelX: Float,
+        val metersPerPixelY: Float,
+        val mismatchRatio: Float
+    ) : ScaleCalibrationResult {
+        val averageMetersPerPixel: Float get() = (metersPerPixelX + metersPerPixelY) * 0.5f
+        val mismatchPercent: Float get() = mismatchRatio * 100f
+        val exceedsThreePercentWarning: Boolean get() = mismatchRatio > 0.03f
+    }
+
+    data class Invalid(val reasonIt: String) : ScaleCalibrationResult
+}
 
 /**
  * Pure JVM geometry and scaling helpers for Tappa A («Carica pianta» in Manual Drawing):
@@ -110,8 +136,8 @@ object FloorPlanOverlayMath {
     }
 
     /**
-     * Computes meters per pixel from two calibration points tapped on the floor plan image and
-     * the real measured length in meters (e.g. longest wall).
+     * Computes isotropic meters per pixel from a single known wall (valid when the sheet has
+     * no perspective distortion, e.g. PDF or flat capture).
      */
     fun computeMetersPerPixel(
         p1Px: Point2D,
@@ -128,6 +154,113 @@ object FloorPlanOverlayMath {
     }
 
     /**
+     * Solves independent X and Y metric scale factors `(sx, sy)` from two measurements on
+     * (approximately) perpendicular walls after perspective rectification:
+     *   dx1² * sx² + dy1² * sy² = L1²
+     *   dx2² * sx² + dy2² * sy² = L2²
+     *
+     * Rejects nearly singular systems or non-positive sx²/sy² with
+     * «Scegli due pareti perpendicolari».
+     */
+    fun solveAnisotropicScale(
+        p1a: Point2D,
+        p1b: Point2D,
+        realLength1Meters: Float,
+        p2a: Point2D,
+        p2b: Point2D,
+        realLength2Meters: Float
+    ): ScaleCalibrationResult {
+        if (!realLength1Meters.isFinite() || realLength1Meters < 0.10f || realLength1Meters > 200.0f ||
+            !realLength2Meters.isFinite() || realLength2Meters < 0.10f || realLength2Meters > 200.0f
+        ) {
+            return ScaleCalibrationResult.Invalid("Inserisci due misure valide in metri.")
+        }
+        val dx1 = (p1b.x - p1a.x).toDouble()
+        val dy1 = (p1b.y - p1a.y).toDouble()
+        val dx2 = (p2b.x - p2a.x).toDouble()
+        val dy2 = (p2b.y - p2a.y).toDouble()
+
+        val dist1 = hypot(dx1, dy1)
+        val dist2 = hypot(dx2, dy2)
+        if (!dist1.isFinite() || dist1 < 8.0 || !dist2.isFinite() || dist2 < 8.0) {
+            return ScaleCalibrationResult.Invalid("I due punti della parete sono troppo vicini.")
+        }
+
+        val a11 = dx1 * dx1
+        val a12 = dy1 * dy1
+        val a21 = dx2 * dx2
+        val a22 = dy2 * dy2
+
+        val r1 = a11 + a12
+        val r2 = a21 + a22
+        val det = a11 * a22 - a12 * a21
+        val normDet = if (r1 > 0.0 && r2 > 0.0) abs(det) / (r1 * r2) else 0.0
+
+        if (!det.isFinite() || normDet < 0.15) {
+            return ScaleCalibrationResult.Invalid("Scegli due pareti perpendicolari")
+        }
+
+        val b1 = realLength1Meters.toDouble() * realLength1Meters.toDouble()
+        val b2 = realLength2Meters.toDouble() * realLength2Meters.toDouble()
+
+        val sxSq = (b1 * a22 - a12 * b2) / det
+        val sySq = (a11 * b2 - b1 * a21) / det
+        if (!sxSq.isFinite() || !sySq.isFinite() || sxSq <= 0.0 || sySq <= 0.0) {
+            return ScaleCalibrationResult.Invalid("Scegli due pareti perpendicolari")
+        }
+
+        val sx = sqrt(sxSq).toFloat()
+        val sy = sqrt(sySq).toFloat()
+        if (!sx.isFinite() || !sy.isFinite() || sx <= 1e-6f || sy <= 1e-6f) {
+            return ScaleCalibrationResult.Invalid("Scegli due pareti perpendicolari")
+        }
+
+        val ratio = max(sx, sy) / min(sx, sy)
+        if (ratio > 10.0f) {
+            return ScaleCalibrationResult.Invalid("Scegli due pareti perpendicolari")
+        }
+
+        val mismatchRatio = abs(sx - sy) / max(sx, sy)
+        return ScaleCalibrationResult.Valid(
+            metersPerPixelX = sx,
+            metersPerPixelY = sy,
+            mismatchRatio = mismatchRatio
+        )
+    }
+
+    /**
+     * Exact EXIF 1..8 orientation transform expressed as post-rotation (CW degrees in image space,
+     * +X right, +Y down) followed by post-scale in destination coordinates:
+     * - EXIF 5 (TRANSPOSE): postRotate(90) then postScale(-1, 1) -> (x, y) -> (y, x)
+     * - EXIF 7 (TRANSVERSE): postRotate(270) then postScale(-1, 1) -> (x, y) -> (-y, -x)
+     */
+    fun exifTransformSpec(exifOrientation: Int): ExifTransformSpec = when (exifOrientation) {
+        2 -> ExifTransformSpec(rotationDeg = 0f, postScaleX = -1f, postScaleY = 1f)     // FLIP_HORIZONTAL
+        3 -> ExifTransformSpec(rotationDeg = 180f, postScaleX = 1f, postScaleY = 1f)    // ROTATE_180
+        4 -> ExifTransformSpec(rotationDeg = 0f, postScaleX = 1f, postScaleY = -1f)     // FLIP_VERTICAL
+        5 -> ExifTransformSpec(rotationDeg = 90f, postScaleX = -1f, postScaleY = 1f)    // TRANSPOSE: (x,y)->(y,x)
+        6 -> ExifTransformSpec(rotationDeg = 90f, postScaleX = 1f, postScaleY = 1f)     // ROTATE_90: (x,y)->(-y,x)
+        7 -> ExifTransformSpec(rotationDeg = 270f, postScaleX = -1f, postScaleY = 1f)   // TRANSVERSE: (x,y)->(-y,-x)
+        8 -> ExifTransformSpec(rotationDeg = 270f, postScaleX = 1f, postScaleY = 1f)    // ROTATE_270: (x,y)->(y,-x)
+        else -> ExifTransformSpec(rotationDeg = 0f, postScaleX = 1f, postScaleY = 1f)   // NORMAL
+    }
+
+    /**
+     * Pure JVM mirror of Android Matrix `postRotate(deg); postScale(sx, sy)` on a point `(x, y)`
+     * in image coordinates (+X right, +Y down) for unit testing EXIF tags 1..8.
+     */
+    fun applyExifTransformToPoint(point: Point2D, exifOrientation: Int): Point2D {
+        val spec = exifTransformSpec(exifOrientation)
+        val rad = spec.rotationDeg * PI / 180.0
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+        // CW rotation in +X right, +Y down: (x', y') = (x*cos - y*sin, x*sin + y*cos)
+        val rx = point.x * c - point.y * s
+        val ry = point.x * s + point.y * c
+        return Point2D(rx * spec.postScaleX, ry * spec.postScaleY)
+    }
+
+    /**
      * Manual grid rounding rule (Tappa A #6):
      * - With a background floor plan loaded: rounds to 1 cm (0.01 m).
      * - Without a background floor plan: rounds to 10 cm (0.10 m).
@@ -140,19 +273,21 @@ object FloorPlanOverlayMath {
         }
 
     /**
-     * Projects the calibrated floor plan image onto the Manual Drawing canvas so it stays
-     * mathematically locked to zoom (`pxPerMeter = 96f * zoom`) and pan (`originX, originY`).
+     * Projects the calibrated floor plan image onto the Manual Drawing canvas using independent
+     * X and Y metric scale factors (`metersPerPixelX`, `metersPerPixelY`) so rectified photos
+     * render with true proportions and stay locked to zoom (`96f * zoom`) and pan (`originX, originY`).
      */
     fun computeOverlayScreenRect(
         imageWidthPx: Int,
         imageHeightPx: Int,
-        metersPerPixel: Float,
+        metersPerPixelX: Float,
+        metersPerPixelY: Float,
         pxPerMeter: Float,
         originX: Float,
         originY: Float
     ): OverlayScreenRect {
-        val screenW = imageWidthPx * metersPerPixel * pxPerMeter
-        val screenH = imageHeightPx * metersPerPixel * pxPerMeter
+        val screenW = imageWidthPx * metersPerPixelX * pxPerMeter
+        val screenH = imageHeightPx * metersPerPixelY * pxPerMeter
         return OverlayScreenRect(
             left = originX - screenW * 0.5f,
             top = originY - screenH * 0.5f,

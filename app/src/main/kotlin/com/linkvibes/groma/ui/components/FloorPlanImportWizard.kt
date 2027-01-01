@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -33,6 +32,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Straighten
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -80,6 +80,7 @@ import com.linkvibes.groma.data.FloorPlanLoadResult
 import com.linkvibes.groma.data.FloorPlanStorage
 import com.linkvibes.groma.domain.geometry.FloorPlanOverlayMath
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
+import com.linkvibes.groma.domain.geometry.ScaleCalibrationResult
 import com.linkvibes.groma.domain.model.FloorPlanReference
 import com.linkvibes.groma.domain.model.Point2D
 import com.linkvibes.groma.domain.model.UnitSystem
@@ -219,9 +220,14 @@ private enum class CalibrationStep {
 }
 
 /**
- * Full-screen two-step calibration wizard for Tappa A («Carica pianta»):
+ * Full-screen calibration wizard for Tappa A («Carica pianta»):
  * 1) Optional perspective straightening: tap the 4 corners of a photographed sheet -> Matrix.setPolyToPoly.
- * 2) Scale calibration: tap 2 endpoints of a known wall (recommends the longest wall) and enter real length.
+ *    (PDFs start directly at step 2 with skipRectifyByDefault = true.)
+ * 2) Scale calibration:
+ *    - After «Raddrizza foglio»: TWO perpendicular wall measurements (A-B and C-D) are MANDATORY
+ *      to recover exact independent X and Y scales (metersPerPixelX, metersPerPixelY).
+ *    - On «Già dritta» / PDF: 1st wall (A-B) is required and 2nd perpendicular wall (C-D) is
+ *      optional; if both are entered and sx, sy differ by > 3%, displays an explicit warning.
  * Saves the calibrated bitmap strictly into context.filesDir/floorplans/.
  */
 @Composable
@@ -241,10 +247,16 @@ fun FloorPlanCalibrationDialog(
     var step by remember(initialBitmap) {
         mutableStateOf(if (skipRectifyByDefault) CalibrationStep.SCALE else CalibrationStep.RECTIFY)
     }
+    var wasRectified by remember(initialBitmap) { mutableStateOf(false) }
     var activeBitmap by remember(initialBitmap) { mutableStateOf(initialBitmap) }
     var quadPoints by remember(initialBitmap) { mutableStateOf<List<Point2D>>(emptyList()) }
-    var scalePoints by remember(initialBitmap) { mutableStateOf<List<Point2D>>(emptyList()) }
-    var scaleMetersText by remember(initialBitmap) { mutableStateOf("") }
+
+    // 2-wall scale calibration state: Wall 1 (A-B) and Wall 2 (C-D, perpendicular)
+    var activeScaleWall by remember(initialBitmap) { mutableIntStateOf(0) }
+    var wall1Points by remember(initialBitmap) { mutableStateOf<List<Point2D>>(emptyList()) }
+    var wall2Points by remember(initialBitmap) { mutableStateOf<List<Point2D>>(emptyList()) }
+    var wall1MetersText by remember(initialBitmap) { mutableStateOf("") }
+    var wall2MetersText by remember(initialBitmap) { mutableStateOf("") }
     var isProcessing by remember { mutableStateOf(false) }
 
     var zoom by remember(step, activeBitmap) { mutableFloatStateOf(1f) }
@@ -263,14 +275,58 @@ fun FloorPlanCalibrationDialog(
     val orderedQuad = remember(quadPoints) {
         if (quadPoints.size == 4) FloorPlanOverlayMath.orderQuadCornersClockwise(quadPoints) else null
     }
-    val parsedMeters = scaleMetersText.trim().replace(',', '.').toFloatOrNull()
-    val computedMetersPerPx = remember(scalePoints, parsedMeters) {
-        if (scalePoints.size == 2 && parsedMeters != null) {
-            FloorPlanOverlayMath.computeMetersPerPixel(scalePoints[0], scalePoints[1], parsedMeters)
-        } else {
-            null
+    val parsedM1 = wall1MetersText.trim().replace(',', '.').toFloatOrNull()
+    val parsedM2 = wall2MetersText.trim().replace(',', '.').toFloatOrNull()
+    val hasWall1 = wall1Points.size == 2 && parsedM1 != null
+    val hasWall2 = wall2Points.size == 2 && parsedM2 != null
+    val startedWall2 = wall2Points.isNotEmpty() || wall2MetersText.isNotBlank()
+
+    val scaleEval: ScaleCalibrationResult? = remember(
+        wasRectified, wall1Points, wall2Points, parsedM1, parsedM2, startedWall2
+    ) {
+        when {
+            wasRectified -> {
+                if (hasWall1 && hasWall2) {
+                    FloorPlanOverlayMath.solveAnisotropicScale(
+                        p1a = wall1Points[0],
+                        p1b = wall1Points[1],
+                        realLength1Meters = parsedM1,
+                        p2a = wall2Points[0],
+                        p2b = wall2Points[1],
+                        realLength2Meters = parsedM2
+                    )
+                } else {
+                    null
+                }
+            }
+            hasWall1 && hasWall2 -> {
+                FloorPlanOverlayMath.solveAnisotropicScale(
+                    p1a = wall1Points[0],
+                    p1b = wall1Points[1],
+                    realLength1Meters = parsedM1,
+                    p2a = wall2Points[0],
+                    p2b = wall2Points[1],
+                    realLength2Meters = parsedM2
+                )
+            }
+            hasWall1 && !startedWall2 -> {
+                val iso = FloorPlanOverlayMath.computeMetersPerPixel(wall1Points[0], wall1Points[1], parsedM1)
+                if (iso != null) {
+                    ScaleCalibrationResult.Valid(
+                        metersPerPixelX = iso,
+                        metersPerPixelY = iso,
+                        mismatchRatio = 0f
+                    )
+                } else {
+                    ScaleCalibrationResult.Invalid("Inserisci una misura valida e due punti distanti.")
+                }
+            }
+            else -> null
         }
     }
+
+    val validScale = scaleEval as? ScaleCalibrationResult.Valid
+    val scaleError = (scaleEval as? ScaleCalibrationResult.Invalid)?.reasonIt
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -287,7 +343,7 @@ fun FloorPlanCalibrationDialog(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -296,7 +352,10 @@ fun FloorPlanCalibrationDialog(
                         onClick = {
                             if (step == CalibrationStep.SCALE && !skipRectifyByDefault) {
                                 activeBitmap = initialBitmap
-                                scalePoints = emptyList()
+                                wasRectified = false
+                                wall1Points = emptyList()
+                                wall2Points = emptyList()
+                                activeScaleWall = 0
                                 step = CalibrationStep.RECTIFY
                             } else {
                                 onDismiss()
@@ -316,7 +375,11 @@ fun FloorPlanCalibrationDialog(
                     Spacer(Modifier.width(4.dp))
                     Column {
                         Text(
-                            text = if (step == CalibrationStep.RECTIFY) "1/2 · Raddrizza foto" else "2/2 · Imposta scala",
+                            text = when {
+                                step == CalibrationStep.RECTIFY -> "1/2 · Raddrizza foto"
+                                skipRectifyByDefault && !wasRectified -> "Imposta scala"
+                                else -> "2/2 · Imposta scala"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                             fontWeight = FontWeight.Bold
@@ -332,7 +395,11 @@ fun FloorPlanCalibrationDialog(
                 if (step == CalibrationStep.RECTIFY) {
                     Surface(
                         modifier = Modifier.springBounce(onClick = {
-                            scalePoints = emptyList()
+                            wasRectified = false
+                            activeBitmap = initialBitmap
+                            wall1Points = emptyList()
+                            wall2Points = emptyList()
+                            activeScaleWall = 0
                             step = CalibrationStep.SCALE
                         }),
                         shape = RoundedCornerShape(999.dp),
@@ -347,23 +414,43 @@ fun FloorPlanCalibrationDialog(
                         )
                     }
                 } else {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Chiudi", tint = Color.White)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (skipRectifyByDefault && !wasRectified) {
+                            Surface(
+                                modifier = Modifier.springBounce(onClick = {
+                                    quadPoints = emptyList()
+                                    step = CalibrationStep.RECTIFY
+                                }),
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xFF1E293B),
+                                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.2f))
+                            ) {
+                                Text(
+                                    text = "Raddrizza",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Chiudi", tint = Color.White)
+                        }
                     }
                 }
             }
 
-            // Instructional guidance banner
+            // Guidance banner
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                    .padding(horizontal = 14.dp, vertical = 3.dp),
                 shape = RoundedCornerShape(14.dp),
                 color = Color(0xFF111827),
                 border = BorderStroke(0.8.dp, Color(0xFF38BDF8).copy(alpha = 0.35f))
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -374,10 +461,13 @@ fun FloorPlanCalibrationDialog(
                     )
                     Spacer(Modifier.width(9.dp))
                     Text(
-                        text = if (step == CalibrationStep.RECTIFY) {
-                            "Foto storta? Tocca i 4 angoli del foglio (${quadPoints.size}/4) per raddrizzarla, oppure premi «Già dritta»."
-                        } else {
-                            "Tocca 2 punti alle estremità di una parete nota (${scalePoints.size}/2) e scrivi la misura reale. Consiglio: usa la parete più lunga."
+                        text = when {
+                            step == CalibrationStep.RECTIFY ->
+                                "Foto storta? Tocca i 4 angoli del foglio (${quadPoints.size}/4) per raddrizzarla, oppure «Già dritta»."
+                            wasRectified ->
+                                "Dopo il raddrizzamento servono 2 pareti perpendicolari (A–B e C–D) per ripristinare le proporzioni vere. Usa le pareti più lunghe."
+                            else ->
+                                "Tocca 2 punti su una parete nota (A–B) e scrivi la misura (consiglio: la parete più lunga). La 2ª parete (C–D) è facoltativa."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White
@@ -390,7 +480,7 @@ fun FloorPlanCalibrationDialog(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(12.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(Color(0xFF0E1017))
             ) {
@@ -406,7 +496,10 @@ fun FloorPlanCalibrationDialog(
                                 panY += pan.y
                             }
                         }
-                        .pointerInput(step, activeBitmap, zoom, panX, panY, quadPoints, scalePoints) {
+                        .pointerInput(
+                            step, activeBitmap, zoom, panX, panY,
+                            quadPoints, activeScaleWall, wall1Points, wall2Points, wasRectified
+                        ) {
                             detectTapGestures { tap ->
                                 val bmpW = activeBitmap.width.toFloat()
                                 val bmpH = activeBitmap.height.toFloat()
@@ -420,8 +513,14 @@ fun FloorPlanCalibrationDialog(
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (step == CalibrationStep.RECTIFY) {
                                     quadPoints = if (quadPoints.size < 4) quadPoints + pt else listOf(pt)
+                                } else if (activeScaleWall == 0) {
+                                    val next = if (wall1Points.size < 2) wall1Points + pt else listOf(pt)
+                                    wall1Points = next
+                                    if (next.size == 2 && wasRectified && wall2Points.isEmpty()) {
+                                        activeScaleWall = 1
+                                    }
                                 } else {
-                                    scalePoints = if (scalePoints.size < 2) scalePoints + pt else listOf(pt)
+                                    wall2Points = if (wall2Points.size < 2) wall2Points + pt else listOf(pt)
                                 }
                             }
                         }
@@ -474,26 +573,42 @@ fun FloorPlanCalibrationDialog(
                             }
                         }
                     } else {
-                        if (scalePoints.size == 2) {
-                            val a = bmpToScreen(scalePoints[0])
-                            val b = bmpToScreen(scalePoints[1])
+                        if (wall1Points.size == 2) {
                             drawLine(
                                 color = Color(0xFF38BDF8),
-                                start = a,
-                                end = b,
+                                start = bmpToScreen(wall1Points[0]),
+                                end = bmpToScreen(wall1Points[1]),
+                                strokeWidth = 5.5f,
+                                cap = StrokeCap.Round,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 8f))
+                            )
+                        }
+                        if (wall2Points.size == 2) {
+                            drawLine(
+                                color = Color(0xFF22C55E),
+                                start = bmpToScreen(wall2Points[0]),
+                                end = bmpToScreen(wall2Points[1]),
                                 strokeWidth = 5.5f,
                                 cap = StrokeCap.Round,
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 8f))
                             )
                         }
                         drawIntoCanvas { canvas ->
-                            scalePoints.forEachIndexed { idx, p ->
+                            wall1Points.forEachIndexed { idx, p ->
                                 val o = bmpToScreen(p)
-                                val label = if (idx == 0) "A" else "B"
-                                drawCircle(Color(0xFF38BDF8).copy(alpha = 0.25f), radius = 26f, center = o)
-                                drawCircle(Color(0xFF38BDF8), radius = 17f, center = o)
-                                drawCircle(Color(0xFF07080B), radius = 17f, center = o, style = Stroke(2.2f))
-                                canvas.nativeCanvas.drawText(label, o.x, o.y + 9f, labelPaint)
+                                val lbl = if (idx == 0) "A" else "B"
+                                drawCircle(Color(0xFF38BDF8).copy(alpha = 0.26f), radius = 25f, center = o)
+                                drawCircle(Color(0xFF38BDF8), radius = 16f, center = o)
+                                drawCircle(Color(0xFF07080B), radius = 16f, center = o, style = Stroke(2.2f))
+                                canvas.nativeCanvas.drawText(lbl, o.x, o.y + 9f, labelPaint)
+                            }
+                            wall2Points.forEachIndexed { idx, p ->
+                                val o = bmpToScreen(p)
+                                val lbl = if (idx == 0) "C" else "D"
+                                drawCircle(Color(0xFF22C55E).copy(alpha = 0.26f), radius = 25f, center = o)
+                                drawCircle(Color(0xFF22C55E), radius = 16f, center = o)
+                                drawCircle(Color(0xFF07080B), radius = 16f, center = o, style = Stroke(2.2f))
+                                canvas.nativeCanvas.drawText(lbl, o.x, o.y + 9f, labelPaint)
                             }
                         }
                     }
@@ -515,13 +630,13 @@ fun FloorPlanCalibrationDialog(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 shape = RoundedCornerShape(22.dp),
                 color = palette.surfacePure
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     if (step == CalibrationStep.RECTIFY) {
                         if (quadPoints.size == 4 && orderedQuad == null) {
@@ -561,7 +676,12 @@ fun FloorPlanCalibrationDialog(
                                         isProcessing = false
                                         if (rectified != null) {
                                             activeBitmap = rectified
-                                            scalePoints = emptyList()
+                                            wasRectified = true
+                                            wall1Points = emptyList()
+                                            wall2Points = emptyList()
+                                            wall1MetersText = ""
+                                            wall2MetersText = ""
+                                            activeScaleWall = 0
                                             step = CalibrationStep.SCALE
                                         } else {
                                             onError("Impossibile raddrizzare la prospettiva: verifica i 4 angoli.")
@@ -575,21 +695,120 @@ fun FloorPlanCalibrationDialog(
                             }
                         }
                     } else {
-                        OutlinedTextField(
-                            value = scaleMetersText,
-                            onValueChange = { scaleMetersText = it },
-                            label = { Text("Misura reale tra A e B (metri)") },
-                            placeholder = { Text("es. 5,40 (usa la parete più lunga)") },
-                            suffix = { Text("m") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        // Active wall segment selector chips (A-B vs C-D perpendicular)
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            isError = scaleMetersText.isNotBlank() && scalePoints.size == 2 && computedMetersPerPx == null
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .springBounce(onClick = { activeScaleWall = 0 }),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (activeScaleWall == 0) Color(0x2238BDF8) else palette.canvasBg,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (activeScaleWall == 0) Color(0xFF0284C7) else palette.hairline
+                                )
+                            ) {
+                                Text(
+                                    text = "Parete 1 (A–B) · ${wall1Points.size}/2",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (activeScaleWall == 0) palette.spatialBlue else palette.inkSecondary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .springBounce(onClick = { activeScaleWall = 1 }),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (activeScaleWall == 1) Color(0x2222C55E) else palette.canvasBg,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (activeScaleWall == 1) Color(0xFF16A34A) else palette.hairline
+                                )
+                            ) {
+                                Text(
+                                    text = if (wasRectified) {
+                                        "Parete 2 (C–D) · ${wall2Points.size}/2 *"
+                                    } else {
+                                        "Parete 2 (C–D) · ${wall2Points.size}/2"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (activeScaleWall == 1) Color(0xFF15803D) else palette.inkSecondary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
 
-                        if (computedMetersPerPx != null) {
-                            val planW = activeBitmap.width * computedMetersPerPx
-                            val planH = activeBitmap.height * computedMetersPerPx
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = wall1MetersText,
+                                onValueChange = { wall1MetersText = it },
+                                label = { Text("Misura A–B") },
+                                placeholder = { Text("es. 5,40") },
+                                suffix = { Text("m") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = wall2MetersText,
+                                onValueChange = { wall2MetersText = it },
+                                label = { Text(if (wasRectified) "Misura C–D *" else "C–D (opz.)") },
+                                placeholder = { Text("es. 3,80") },
+                                suffix = { Text("m") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        if (scaleError != null) {
+                            Text(
+                                text = scaleError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFEF4444),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        // On «Già dritta» / PDF with optional 2nd measurement, warn if sx & sy differ > 3%
+                        if (!wasRectified && validScale != null && hasWall2 && validScale.exceedsThreePercentWarning) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0x1FF59E0B),
+                                border = BorderStroke(0.8.dp, Color(0xFFD97706))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.WarningAmber,
+                                        contentDescription = null,
+                                        tint = Color(0xFFD97706),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Le due scale differiscono del ${validScale.mismatchPercent.roundToInt()}% (> 3%): la foto potrebbe essere inclinata o una misura imprecisa.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.inkPrimary
+                                    )
+                                }
+                            }
+                        }
+
+                        if (validScale != null) {
+                            val planW = activeBitmap.width * validScale.metersPerPixelX
+                            val planH = activeBitmap.height * validScale.metersPerPixelY
                             Text(
                                 text = "Scala pronta · Foglio: ${RoomGeometryEngine.formatLength(planW, unitSystem)} × ${RoomGeometryEngine.formatLength(planH, unitSystem)}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -603,23 +822,30 @@ fun FloorPlanCalibrationDialog(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             TextButton(
-                                onClick = { scalePoints = emptyList() },
-                                enabled = scalePoints.isNotEmpty() && !isProcessing
+                                onClick = {
+                                    if (activeScaleWall == 0) {
+                                        wall1Points = emptyList()
+                                    } else {
+                                        wall2Points = emptyList()
+                                    }
+                                },
+                                enabled = ((activeScaleWall == 0 && wall1Points.isNotEmpty()) ||
+                                    (activeScaleWall == 1 && wall2Points.isNotEmpty())) && !isProcessing
                             ) {
                                 Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Rifà punti")
+                                Text(if (activeScaleWall == 0) "Rifà A–B" else "Rifà C–D")
                             }
                             Button(
                                 modifier = Modifier.weight(1f),
-                                enabled = computedMetersPerPx != null && !isProcessing,
+                                enabled = validScale != null && !isProcessing,
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = palette.sageGreen,
                                     contentColor = Color.White
                                 ),
                                 onClick = {
-                                    val mPerPx = computedMetersPerPx ?: return@Button
+                                    val sc = validScale ?: return@Button
                                     val bmpToSave = activeBitmap
                                     isProcessing = true
                                     scope.launch {
@@ -633,7 +859,9 @@ fun FloorPlanCalibrationDialog(
                                                     imageFileName = savedName,
                                                     imageWidthPx = bmpToSave.width,
                                                     imageHeightPx = bmpToSave.height,
-                                                    metersPerPixel = mPerPx,
+                                                    metersPerPixel = sc.averageMetersPerPixel,
+                                                    metersPerPixelX = sc.metersPerPixelX,
+                                                    metersPerPixelY = sc.metersPerPixelY,
                                                     opacity = 0.55f
                                                 )
                                             )

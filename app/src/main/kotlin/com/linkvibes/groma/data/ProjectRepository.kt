@@ -48,7 +48,17 @@ class ProjectRepository(context: Context) {
         }
         _projects.value = initial
         persist(initial)
+        // Remove any orphan floorplan JPEGs not referenced by any loaded room (e.g. after a crash)
+        cleanupOrphanFloorPlanFiles(extraKeepFileNames = emptySet())
     }
+
+    suspend fun cleanupOrphanFloorPlanFiles(extraKeepFileNames: Set<String> = emptySet()) =
+        withContext(Dispatchers.IO) {
+            val referenced = _projects.value
+                .flatMap { proj -> proj.rooms.mapNotNull { it.backgroundPlan?.imageFileName } }
+                .toSet() + extraKeepFileNames
+            FloorPlanStorage.deleteOrphanFloorPlanFiles(appContext, referenced)
+        }
 
     suspend fun upsertProject(project: HouseProject) {
         val updated = _projects.value.toMutableList()

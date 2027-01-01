@@ -229,23 +229,39 @@ object FloorPlanStorage {
         }
     }
 
+    /**
+     * Deletes any files in `filesDir/floorplans/` not referenced by [referencedFileNames].
+     * Called on startup after loading projects and whenever demo rooms are reloaded so crashes
+     * or interrupted edits never leave orphan JPEGs behind.
+     */
+    fun deleteOrphanFloorPlanFiles(context: Context, referencedFileNames: Set<String>): Int =
+        deleteOrphanFilesInDir(floorPlansDir(context), referencedFileNames)
+
+    internal fun deleteOrphanFilesInDir(dir: File, referencedFileNames: Set<String>): Int {
+        if (!dir.exists() || !dir.isDirectory) return 0
+        val keep = referencedFileNames.map { File(it).name }.toSet()
+        var deleted = 0
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name !in keep) {
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    deleted++
+                }
+            }
+        }
+        return deleted
+    }
+
     private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val spec = FloorPlanOverlayMath.exifTransformSpec(orientation)
+        if (spec.rotationDeg == 0f && spec.postScaleX == 1f && spec.postScaleY == 1f) {
+            return bitmap
+        }
         val m = Matrix()
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.preScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.preScale(1f, -1f)
-            ExifInterface.ORIENTATION_TRANSPOSE -> {
-                m.postRotate(90f)
-                m.preScale(-1f, 1f)
-            }
-            ExifInterface.ORIENTATION_TRANSVERSE -> {
-                m.postRotate(270f)
-                m.preScale(-1f, 1f)
-            }
-            else -> return bitmap
+        if (spec.rotationDeg != 0f) {
+            m.postRotate(spec.rotationDeg)
+        }
+        if (spec.postScaleX != 1f || spec.postScaleY != 1f) {
+            m.postScale(spec.postScaleX, spec.postScaleY)
         }
         return runCatching {
             Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)

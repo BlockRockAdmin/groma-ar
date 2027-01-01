@@ -91,9 +91,17 @@ data class FloorPlanReference(
     val imageFileName: String,
     val imageWidthPx: Int,
     val imageHeightPx: Int,
-    val metersPerPixel: Float,
+    val metersPerPixel: Float = 0f,
+    val metersPerPixelX: Float = metersPerPixel,
+    val metersPerPixelY: Float = metersPerPixel,
     val opacity: Float = 0.55f
-)
+) {
+    val effectiveMetersPerPixelX: Float
+        get() = if (metersPerPixelX > 0f) metersPerPixelX else metersPerPixel
+
+    val effectiveMetersPerPixelY: Float
+        get() = if (metersPerPixelY > 0f) metersPerPixelY else metersPerPixel
+}
 
 @Serializable
 data class RoomModel(

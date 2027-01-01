@@ -190,7 +190,8 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                             roomName = "Stanza $nextIdx",
                             mode = s.mode,
                             snap90Enabled = s.snap90Enabled,
-                            ceilingHeightMeters = s.ceilingHeightMeters
+                            ceilingHeightMeters = s.ceilingHeightMeters,
+                            floorPlanOverlay = s.floorPlanOverlay
                         ),
                         statusBanner = guard.warningMessageIt
                     )
@@ -201,17 +202,37 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectProject(projectId: String) {
+        val currentState = _uiState.value
+        val switchingProject = currentState.activeProjectId != null && currentState.activeProjectId != projectId
+        if (switchingProject) {
+            val unsavedFile = currentState.scan.floorPlanOverlay?.reference?.imageFileName
+            FloorPlanStorage.deleteFloorPlanFile(getApplication(), unsavedFile)
+        }
         _uiState.update { state ->
             val proj = state.projects.firstOrNull { it.id == projectId }
+            val nextScan = if (switchingProject) {
+                val nextIdx = (proj?.rooms?.size ?: 0) + 1
+                ActiveScanState(
+                    roomName = "Stanza $nextIdx",
+                    mode = state.scan.mode,
+                    snap90Enabled = state.scan.snap90Enabled,
+                    ceilingHeightMeters = state.scan.ceilingHeightMeters
+                )
+            } else {
+                state.scan
+            }
             state.copy(
                 activeProjectId = projectId,
-                selectedRoomId = proj?.rooms?.firstOrNull()?.id
+                selectedRoomId = proj?.rooms?.firstOrNull()?.id,
+                scan = nextScan
             )
         }
     }
 
     fun createNewProject(name: String, subtitle: String) {
         val clean = name.trim().ifBlank { "Nuova Casa" }
+        val unsavedFile = _uiState.value.scan.floorPlanOverlay?.reference?.imageFileName
+        FloorPlanStorage.deleteFloorPlanFile(getApplication(), unsavedFile)
         val proj = HouseProject(
             name = clean,
             subtitle = subtitle.trim().ifBlank { "Rilievo personalizzato" },
@@ -224,6 +245,12 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                     activeProjectId = proj.id,
                     selectedRoomId = null,
                     selectedTab = AppTab.SCANNER,
+                    scan = ActiveScanState(
+                        roomName = "Stanza 1",
+                        mode = it.scan.mode,
+                        snap90Enabled = it.scan.snap90Enabled,
+                        ceilingHeightMeters = it.scan.ceilingHeightMeters
+                    ),
                     statusBanner = "Progetto \"$clean\" creato"
                 )
             }
@@ -255,6 +282,10 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         val demo = ProjectRepository.createDemoApartment()
         viewModelScope.launch {
             repository.upsertProject(demo)
+            val activeOverlayFile = _uiState.value.scan.floorPlanOverlay?.reference?.imageFileName
+            repository.cleanupOrphanFloorPlanFiles(
+                extraKeepFileNames = setOfNotNull(activeOverlayFile)
+            )
             _uiState.update {
                 it.copy(
                     activeProjectId = demo.id,
@@ -489,7 +520,8 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                     roomName = "Stanza $nextIdx",
                     mode = mode,
                     snap90Enabled = mode == ScannerMode.MANUAL,
-                    ceilingHeightMeters = state.scan.ceilingHeightMeters
+                    ceilingHeightMeters = state.scan.ceilingHeightMeters,
+                    floorPlanOverlay = state.scan.floorPlanOverlay
                 )
             )
         }
@@ -517,7 +549,8 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                         mode = s.mode,
                         snap90Enabled = s.snap90Enabled,
                         ceilingHeightMeters = s.ceilingHeightMeters,
-                        arSessionId = sessionId
+                        arSessionId = sessionId,
+                        floorPlanOverlay = s.floorPlanOverlay
                     ),
                     statusBanner = guard.warningMessageIt
                 )
@@ -548,7 +581,8 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                         mode = s.mode,
                         snap90Enabled = s.snap90Enabled,
                         ceilingHeightMeters = s.ceilingHeightMeters,
-                        arSessionId = null
+                        arSessionId = null,
+                        floorPlanOverlay = s.floorPlanOverlay
                     ),
                     statusBanner = guard.warningMessageIt
                 )
@@ -1005,8 +1039,16 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun resetScan() {
-        val unsavedPlanFile = _uiState.value.scan.floorPlanOverlay?.reference?.imageFileName
-        FloorPlanStorage.deleteFloorPlanFile(getApplication(), unsavedPlanFile)
+        val currentScan = _uiState.value.scan
+        val keepOverlay = if (currentScan.mode == ScannerMode.ARCORE) {
+            currentScan.floorPlanOverlay
+        } else {
+            FloorPlanStorage.deleteFloorPlanFile(
+                getApplication(),
+                currentScan.floorPlanOverlay?.reference?.imageFileName
+            )
+            null
+        }
         _uiState.update { state ->
             val nextIdx = (state.activeProject?.rooms?.size ?: 0) + 1
             state.copy(
@@ -1015,7 +1057,8 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                     mode = state.scan.mode,
                     snap90Enabled = state.scan.snap90Enabled,
                     ceilingHeightMeters = state.scan.ceilingHeightMeters,
-                    arSessionId = state.scan.arSessionId
+                    arSessionId = state.scan.arSessionId,
+                    floorPlanOverlay = keepOverlay
                 )
             )
         }
@@ -1056,9 +1099,14 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         } else {
             "Stanza ${(state.activeProject?.rooms?.size ?: 0) + 1}"
         }
-        val savedPlanRef = s.floorPlanOverlay?.let { ov ->
-            ov.reference.copy(opacity = ov.opacity)
+        // Attach manual background plan ONLY when saving a Manual Drawing room;
+        // in ARCore mode keep any loaded manual floorPlanOverlay untouched for when returning to Manual.
+        val savedPlanRef = if (s.mode == ScannerMode.MANUAL) {
+            s.floorPlanOverlay?.let { ov -> ov.reference.copy(opacity = ov.opacity) }
+        } else {
+            null
         }
+        val remainingOverlay = if (s.mode == ScannerMode.ARCORE) s.floorPlanOverlay else null
         val newRoom = RoomModel(
             name = s.roomName.trim().ifBlank { defaultName },
             category = s.category,
@@ -1080,7 +1128,8 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                         roomName = "Stanza ${(it.activeProject?.rooms?.size ?: 0) + 2}",
                         mode = s.mode,
                         snap90Enabled = s.snap90Enabled,
-                        ceilingHeightMeters = s.ceilingHeightMeters
+                        ceilingHeightMeters = s.ceilingHeightMeters,
+                        floorPlanOverlay = remainingOverlay
                     ),
                     statusBanner = "\"${newRoom.name}\" salvata e renderizzata in 3D!"
                 )
