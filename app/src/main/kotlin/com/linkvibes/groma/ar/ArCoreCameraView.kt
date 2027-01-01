@@ -8,6 +8,7 @@ import android.opengl.Matrix
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Surface
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
@@ -73,7 +74,7 @@ private val sessionIdCounter = AtomicLong(1L)
 @Composable
 fun ArCoreCameraView(
     commandBus: ArSessionCommandBus,
-    onSessionStarted: (Long) -> Unit,
+    onSessionStarted: (Long, Boolean, Boolean) -> Unit,
     onSessionClosed: (Long) -> Unit,
     onFrameState: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Unit,
@@ -92,7 +93,7 @@ fun ArCoreCameraView(
         ArCoreGlController(
             context = context,
             commandBus = commandBus,
-            onSessionStarted = { latestOnStarted.value(it) },
+            onSessionStarted = { id, depth, rawDepth -> latestOnStarted.value(id, depth, rawDepth) },
             onSessionClosed = { latestOnClosed.value(it) },
             onFrameState = { latestOnFrame.value(it) },
             onAnchorCornerAdded = { pt, elevY -> latestOnAdded.value(pt, elevY) },
@@ -127,11 +128,9 @@ fun ArCoreCameraView(
                 else -> Unit
             }
         }
+        // addObserver automatically dispatches catch-up ON_RESUME if the lifecycle is already
+        // RESUMED, so we must NOT call resumeSession() / glSurfaceView.onResume() a second time.
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            controller.resumeSession()
-            glSurfaceView.onResume()
-        }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             glSurfaceView.onPause()
@@ -148,7 +147,7 @@ fun ArCoreCameraView(
 private class ArCoreGlController(
     private val context: Context,
     private val commandBus: ArSessionCommandBus,
-    private val onSessionStarted: (Long) -> Unit,
+    private val onSessionStarted: (Long, Boolean, Boolean) -> Unit,
     private val onSessionClosed: (Long) -> Unit,
     private val onFrameState: (ArCoreLiveFrameState) -> Unit,
     private val onAnchorCornerAdded: (Point2D, Float) -> Unit,
@@ -179,43 +178,48 @@ private class ArCoreGlController(
     private val clipVec = FloatArray(4)
 
     fun resumeSession() {
-        var startedNewId: Long? = null
+        var startedInfo: Triple<Long, Boolean, Boolean>? = null
         synchronized(sessionLock) {
+            if (isResumed && session != null) return
             if (session == null) {
-                session = ArHardwareProbe.createConfiguredSession(context)
-                cameraTextureBound = false
-                displayGeometryDirty = true
-                if (session != null) {
-                    activeSessionId = sessionIdCounter.getAndIncrement()
-                    startedNewId = activeSessionId
+                when (val created = ArHardwareProbe.createConfiguredSession(context)) {
+                    is ArSessionCreationResult.Success -> {
+                        session = created.session
+                        cameraTextureBound = false
+                        displayGeometryDirty = true
+                        activeSessionId = sessionIdCounter.getAndIncrement()
+                        startedInfo = Triple(activeSessionId, created.depthApiSupported, created.rawDepthSupported)
+                    }
+                    is ArSessionCreationResult.Failure -> {
+                        Log.e("GromaAR", "ARCore session creation failed: ${created.technicalDetail}")
+                        dispatchState(
+                            ArCoreLiveFrameState(
+                                isTracking = false,
+                                sessionError = created.userMessageIt
+                            )
+                        )
+                        return
+                    }
                 }
             }
-            val s = session
-            if (s == null) {
-                dispatchState(
-                    ArCoreLiveFrameState(
-                        isTracking = false,
-                        sessionError = "Impossibile avviare la sessione ARCore su questo dispositivo."
-                    )
-                )
-                return
-            }
+            val s = session ?: return
             runCatching {
                 s.resume()
                 isResumed = true
             }.onFailure { err ->
+                Log.e("GromaAR", "ARCore session.resume() failed", err)
                 isResumed = false
                 dispatchState(
                     ArCoreLiveFrameState(
                         sessionId = activeSessionId,
                         isTracking = false,
-                        sessionError = err.message ?: "Errore avvio fotocamera ARCore."
+                        sessionError = ArHardwareProbe.describeSessionErrorIt(err)
                     )
                 )
             }
         }
-        startedNewId?.let { id ->
-            mainHandler.post { onSessionStarted(id) }
+        startedInfo?.let { (id, depth, rawDepth) ->
+            mainHandler.post { onSessionStarted(id, depth, rawDepth) }
         }
     }
 
@@ -464,6 +468,7 @@ private class ArCoreBackgroundRenderer {
     private var program = 0
     private var positionAttrib = 0
     private var texCoordAttrib = 0
+    private var hasTransformedTexCoords = false
 
     private val quadCoords: FloatBuffer = ByteBuffer.allocateDirect(8 * 4)
         .order(ByteOrder.nativeOrder())
@@ -484,8 +489,13 @@ private class ArCoreBackgroundRenderer {
     private val transformedTexCoords: FloatBuffer = ByteBuffer.allocateDirect(8 * 4)
         .order(ByteOrder.nativeOrder())
         .asFloatBuffer()
+        .apply {
+            put(floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+            position(0)
+        }
 
     fun createOnGlThread() {
+        hasTransformedTexCoords = false
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
         textureId = textures[0]
@@ -507,7 +517,7 @@ private class ArCoreBackgroundRenderer {
     }
 
     fun draw(frame: Frame) {
-        if (frame.hasDisplayGeometryChanged()) {
+        if (!hasTransformedTexCoords || frame.hasDisplayGeometryChanged()) {
             frame.transformCoordinates2d(
                 Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
                 quadCoords,
@@ -515,6 +525,7 @@ private class ArCoreBackgroundRenderer {
                 transformedTexCoords
             )
             transformedTexCoords.position(0)
+            hasTransformedTexCoords = true
         }
         if (frame.timestamp == 0L) return
 

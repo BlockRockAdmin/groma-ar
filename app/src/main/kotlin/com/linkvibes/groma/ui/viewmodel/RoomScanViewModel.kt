@@ -139,8 +139,16 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                     nextMode == ScannerMode.MANUAL -> true
                     else -> state.scan.snap90Enabled
                 }
+                val mergedCaps = if (caps.arCoreStatus == ArCoreSupportStatus.READY) {
+                    caps.copy(
+                        depthApiSupported = state.capabilities.depthApiSupported,
+                        rawDepthSupported = state.capabilities.rawDepthSupported
+                    )
+                } else {
+                    caps
+                }
                 state.copy(
-                    capabilities = caps,
+                    capabilities = mergedCaps,
                     scan = state.scan.copy(
                         mode = nextMode,
                         snap90Enabled = nextSnap
@@ -341,9 +349,13 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun onArSessionStarted(sessionId: Long) {
+    fun onArSessionStarted(sessionId: Long, depthApiSupported: Boolean = false, rawDepthSupported: Boolean = false) {
         _uiState.update { state ->
             val s = state.scan
+            val updatedCaps = state.capabilities.copy(
+                depthApiSupported = depthApiSupported,
+                rawDepthSupported = rawDepthSupported
+            )
             val guard = ArScanSessionGuard.onNewArSessionStarted(
                 isArCoreMode = s.mode == ScannerMode.ARCORE,
                 previousSessionId = s.arSessionId,
@@ -353,6 +365,7 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             if (guard.shouldResetArScan) {
                 val nextIdx = (state.activeProject?.rooms?.size ?: 0) + 1
                 state.copy(
+                    capabilities = updatedCaps,
                     scan = ActiveScanState(
                         roomName = "Stanza $nextIdx",
                         mode = s.mode,
@@ -363,7 +376,10 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                     statusBanner = guard.warningMessageIt
                 )
             } else {
-                state.copy(scan = s.copy(arSessionId = sessionId))
+                state.copy(
+                    capabilities = updatedCaps,
+                    scan = s.copy(arSessionId = sessionId)
+                )
             }
         }
     }

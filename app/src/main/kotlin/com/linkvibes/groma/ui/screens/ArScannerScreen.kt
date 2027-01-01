@@ -102,7 +102,7 @@ import kotlin.math.roundToInt
 @Composable
 fun ArScannerScreen(
     state: RoomScanUiState,
-    onArSessionStarted: (Long) -> Unit,
+    onArSessionStarted: (Long, Boolean, Boolean) -> Unit,
     onArSessionClosed: (Long) -> Unit,
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
@@ -259,7 +259,7 @@ private fun CameraPermissionPrompt(
 @Composable
 private fun LiveArCoreScannerContent(
     state: RoomScanUiState,
-    onArSessionStarted: (Long) -> Unit,
+    onArSessionStarted: (Long, Boolean, Boolean) -> Unit,
     onArSessionClosed: (Long) -> Unit,
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
