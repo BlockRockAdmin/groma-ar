@@ -31,16 +31,29 @@ data class ProjectedCorner2D(
     val screenY: Float
 )
 
+data class ProjectedSegment2D(
+    val startX: Float,
+    val startY: Float,
+    val endX: Float,
+    val endY: Float
+)
+
 data class ArCoreLiveFrameState(
     val sessionId: Long = 0L,
     val isTracking: Boolean = false,
-    val trackingHintIt: String = "Muovi lentamente il telefono puntando il pavimento",
+    val trackingHintIt: String = "Muovi lentamente il telefono puntando pavimento e pareti",
     val floorPlanesDetected: Int = 0,
+    val detectedWallsCount: Int = 0,
     val floorHit: RaycastHitResult? = null,
     val elevationWarningIt: String? = null,
     val realDepthSamples: Int = 0,
     val liveAnchorCorners: List<Point2D> = emptyList(),
     val projectedCorners: List<ProjectedCorner2D> = emptyList(),
+    val projectedPinnedSegments: List<ProjectedSegment2D> = emptyList(),
+    val autoDetectedCorners: List<Point2D> = emptyList(),
+    val autoLoopClosed: Boolean = false,
+    val projectedAutoWalls: List<ProjectedSegment2D> = emptyList(),
+    val projectedAutoCorners: List<ProjectedCorner2D> = emptyList(),
     val sessionError: String? = null
 )
 

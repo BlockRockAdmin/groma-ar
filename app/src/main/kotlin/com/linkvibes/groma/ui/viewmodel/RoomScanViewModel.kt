@@ -530,6 +530,35 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         return keptAnchor
     }
 
+    fun onAutoCornersApplied(
+        anchoredCorners: List<Point2D>,
+        floorElevationY: Float,
+        closePerimeter: Boolean
+    ) {
+        _uiState.update { state ->
+            val s = state.scan
+            if (s.mode != ScannerMode.ARCORE || anchoredCorners.isEmpty()) return@update state
+            val rebuilt = rebuildCornersFromAnchors(anchoredCorners, s.snap90Enabled)
+            val closed = closePerimeter && rebuilt.size >= 3
+            val msg = if (closed) {
+                "${rebuilt.size} angoli rilevati e ancorati. Controlla o salva in 3D!"
+            } else {
+                "${rebuilt.size} angoli rilevati: completa gli eventuali angoli mancanti col mirino."
+            }
+            state.copy(
+                scan = s.copy(
+                    corners = rebuilt,
+                    rawAnchorCorners = anchoredCorners,
+                    openings = emptyList(),
+                    isClosed = closed,
+                    arFloorElevationY = floorElevationY,
+                    arCornerCount = anchoredCorners.size
+                ),
+                statusBanner = msg
+            )
+        }
+    }
+
     fun closeArPerimeter() {
         _uiState.update { state ->
             val s = state.scan

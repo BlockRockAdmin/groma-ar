@@ -25,6 +25,7 @@ import com.google.ar.core.Anchor
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
 import com.google.ar.core.Plane
+import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import com.linkvibes.groma.domain.model.Point2D
@@ -35,11 +36,13 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.hypot
 
-enum class ArAnchorCommand {
-    PLACE_AT_CENTER,
-    UNDO_LAST,
-    CLEAR_ALL
+sealed interface ArAnchorCommand {
+    data object PlaceAtCenter : ArAnchorCommand
+    data object UndoLast : ArAnchorCommand
+    data object ClearAll : ArAnchorCommand
+    data class ApplyAutoCorners(val corners: List<Point2D>, val closePerimeter: Boolean) : ArAnchorCommand
 }
 
 /**
@@ -50,15 +53,21 @@ class ArSessionCommandBus {
     internal val queue = ConcurrentLinkedQueue<ArAnchorCommand>()
 
     fun requestPlaceCornerAnchor() {
-        queue.add(ArAnchorCommand.PLACE_AT_CENTER)
+        queue.add(ArAnchorCommand.PlaceAtCenter)
     }
 
     fun requestUndoLastAnchor() {
-        queue.add(ArAnchorCommand.UNDO_LAST)
+        queue.add(ArAnchorCommand.UndoLast)
     }
 
     fun requestClearAnchors() {
-        queue.add(ArAnchorCommand.CLEAR_ALL)
+        queue.add(ArAnchorCommand.ClearAll)
+    }
+
+    fun requestApplyAutoCorners(corners: List<Point2D>, closePerimeter: Boolean) {
+        if (corners.isNotEmpty()) {
+            queue.add(ArAnchorCommand.ApplyAutoCorners(corners, closePerimeter))
+        }
     }
 }
 
@@ -74,29 +83,35 @@ private val sessionIdCounter = AtomicLong(1L)
 @Composable
 fun ArCoreCameraView(
     commandBus: ArSessionCommandBus,
+    isPerimeterClosed: Boolean,
     onSessionStarted: (Long, Boolean, Boolean) -> Unit,
     onSessionClosed: (Long) -> Unit,
     onFrameState: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Unit,
+    onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val latestIsClosed = rememberUpdatedState(isPerimeterClosed)
     val latestOnStarted = rememberUpdatedState(onSessionStarted)
     val latestOnClosed = rememberUpdatedState(onSessionClosed)
     val latestOnFrame = rememberUpdatedState(onFrameState)
     val latestOnAdded = rememberUpdatedState(onAnchorCornerAdded)
+    val latestOnAutoApplied = rememberUpdatedState(onAutoCornersApplied)
     val latestOnRejected = rememberUpdatedState(onAnchorPlaceRejected)
 
     val controller = remember(context, commandBus) {
         ArCoreGlController(
             context = context,
             commandBus = commandBus,
+            isPerimeterClosedProvider = { latestIsClosed.value },
             onSessionStarted = { id, depth, rawDepth -> latestOnStarted.value(id, depth, rawDepth) },
             onSessionClosed = { latestOnClosed.value(it) },
             onFrameState = { latestOnFrame.value(it) },
             onAnchorCornerAdded = { pt, elevY -> latestOnAdded.value(pt, elevY) },
+            onAutoCornersApplied = { pts, elevY, closed -> latestOnAutoApplied.value(pts, elevY, closed) },
             onAnchorPlaceRejected = { latestOnRejected.value(it) }
         )
     }
@@ -147,10 +162,12 @@ fun ArCoreCameraView(
 private class ArCoreGlController(
     private val context: Context,
     private val commandBus: ArSessionCommandBus,
+    private val isPerimeterClosedProvider: () -> Boolean,
     private val onSessionStarted: (Long, Boolean, Boolean) -> Unit,
     private val onSessionClosed: (Long) -> Unit,
     private val onFrameState: (ArCoreLiveFrameState) -> Unit,
     private val onAnchorCornerAdded: (Point2D, Float) -> Unit,
+    private val onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
     private val onAnchorPlaceRejected: (String) -> Unit
 ) : GLSurfaceView.Renderer {
 
@@ -176,6 +193,8 @@ private class ArCoreGlController(
     private val vpMatrix = FloatArray(16)
     private val worldVec = FloatArray(4)
     private val clipVec = FloatArray(4)
+    private val clipVecA = FloatArray(4)
+    private val clipVecB = FloatArray(4)
 
     fun resumeSession() {
         var startedInfo: Triple<Long, Boolean, Boolean>? = null
@@ -277,7 +296,9 @@ private class ArCoreGlController(
 
         val frame: Frame
         val floorPlanes: List<Plane>
+        val verticalPlanes: List<Plane>
         val currentSessionId: Long
+        val activeSession: Session
         synchronized(sessionLock) {
             val s = session
             if (s == null || !isResumed) return
@@ -290,12 +311,13 @@ private class ArCoreGlController(
                 displayGeometryDirty = false
             }
             frame = runCatching { s.update() }.getOrElse { return }
+            activeSession = s
             currentSessionId = activeSessionId
-            floorPlanes = s.getAllTrackables(Plane::class.java).filter { p ->
-                p.trackingState == TrackingState.TRACKING &&
-                    p.subsumedBy == null &&
-                    p.type == Plane.Type.HORIZONTAL_UPWARD_FACING
+            val allTrackedPlanes = s.getAllTrackables(Plane::class.java).filter { p ->
+                p.trackingState == TrackingState.TRACKING && p.subsumedBy == null
             }
+            floorPlanes = allTrackedPlanes.filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
+            verticalPlanes = allTrackedPlanes.filter { it.type == Plane.Type.VERTICAL }
         }
 
         backgroundRenderer.draw(frame)
@@ -339,8 +361,8 @@ private class ArCoreGlController(
             val cmd = commandBus.queue.poll() ?: break
             commandProcessed = true
             when (cmd) {
-                ArAnchorCommand.CLEAR_ALL -> synchronized(sessionLock) { detachAllAnchorsLocked() }
-                ArAnchorCommand.UNDO_LAST -> synchronized(sessionLock) {
+                ArAnchorCommand.ClearAll -> synchronized(sessionLock) { detachAllAnchorsLocked() }
+                ArAnchorCommand.UndoLast -> synchronized(sessionLock) {
                     if (cornerAnchors.isNotEmpty()) {
                         val removed = cornerAnchors.removeAt(cornerAnchors.lastIndex)
                         runCatching { removed.detach() }
@@ -349,7 +371,7 @@ private class ArCoreGlController(
                         }
                     }
                 }
-                ArAnchorCommand.PLACE_AT_CENTER -> {
+                ArAnchorCommand.PlaceAtCenter -> {
                     when (hitEval) {
                         is ArHitEvaluation.FloorHit -> {
                             val created = runCatching { hitEval.match.hitResult.createAnchor() }.getOrNull()
@@ -380,6 +402,45 @@ private class ArCoreGlController(
                         }
                     }
                 }
+                is ArAnchorCommand.ApplyAutoCorners -> {
+                    val targetFloorY = lockedFloorY ?: lowestTrackedY
+                    if (!isTracking || targetFloorY == null) {
+                        mainHandler.post {
+                            onAnchorPlaceRejected("Inquadra prima il pavimento per fissare la quota degli angoli rilevati.")
+                        }
+                    } else {
+                        val newAnchors = mutableListOf<Anchor>()
+                        val anchoredPoints = mutableListOf<Point2D>()
+                        synchronized(sessionLock) {
+                            if (session === activeSession && isResumed) {
+                                for (pt in cmd.corners) {
+                                    val anchor = runCatching {
+                                        activeSession.createAnchor(Pose.makeTranslation(pt.x, targetFloorY, pt.y))
+                                    }.getOrNull()
+                                    if (anchor != null) {
+                                        newAnchors.add(anchor)
+                                        val p = anchor.pose
+                                        anchoredPoints.add(Point2D(p.tx(), p.tz()))
+                                    }
+                                }
+                                if (newAnchors.isNotEmpty()) {
+                                    detachAllAnchorsLocked()
+                                    cornerAnchors.addAll(newAnchors)
+                                    lastLockedFloorY = targetFloorY
+                                }
+                            }
+                        }
+                        if (anchoredPoints.isNotEmpty()) {
+                            mainHandler.post {
+                                onAutoCornersApplied(anchoredPoints, targetFloorY, cmd.closePerimeter)
+                            }
+                        } else {
+                            mainHandler.post {
+                                onAnchorPlaceRejected("Impossibile ancorare gli angoli rilevati in questo frame: riprova.")
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -391,41 +452,68 @@ private class ArCoreGlController(
         val elevationWarning = (hitEval as? ArHitEvaluation.RejectedElevation)?.reasonIt
         val depthSamples = if (isTracking) ArCoreHitTester.readRealDepthSamples(frame) else 0
 
+        // Real ARCore vertical-wall extraction + automatic wall-wall corner solver
+        val displayFloorY = lockedFloorY ?: lowestTrackedY
+        val rawVerticalObs = verticalPlanes.mapNotNull { extractVerticalPlaneObservation(it) }
+        val autoDetection = ArAutoCornerDetector.detect(rawVerticalObs, displayFloorY)
+
         val hint = when {
             elevationWarning != null -> elevationWarning
-            floorHit != null -> "Pavimento agganciato — tocca per fissare l'angolo"
-            isTracking -> "Punta il mirino sul pavimento per rilevare l'angolo"
+            autoDetection.isClosedLoop && autoDetection.corners.size >= 3 ->
+                "${autoDetection.corners.size} angoli rilevati dalle pareti — tocca Applica o fissa a mano"
+            autoDetection.corners.isNotEmpty() ->
+                "${autoDetection.corners.size} angoli auto rilevati (${autoDetection.mergedWalls.size} pareti) — gira nella stanza"
+            floorHit != null -> "Pavimento agganciato — inquadra le pareti o fissa l'angolo"
+            isTracking -> "Muovi lentamente inquadrando pavimento e pareti"
             else -> ArCoreHitTester.trackingFailureHintIt(camera.trackingFailureReason)
+        }
+
+        val canProject = isTracking && viewportWidth > 0 && viewportHeight > 0
+        if (canProject) {
+            frame.camera.getViewMatrix(viewMatrix, 0)
+            frame.camera.getProjectionMatrix(projMatrix, 0, 0.1f, 50f)
+            Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
         }
 
         // Read continuously updated 3D Anchor poses from ARCore (drift-corrected every frame!)
         val updatedAnchorCorners = mutableListOf<Point2D>()
         val projectedCorners = mutableListOf<ProjectedCorner2D>()
+        val projectedPinnedSegments = mutableListOf<ProjectedSegment2D>()
         synchronized(sessionLock) {
             if (cornerAnchors.isNotEmpty()) {
-                val canProject = isTracking && viewportWidth > 0 && viewportHeight > 0
-                if (canProject) {
-                    frame.camera.getViewMatrix(viewMatrix, 0)
-                    frame.camera.getProjectionMatrix(projMatrix, 0, 0.1f, 50f)
-                    Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
-                }
-                for (anchor in cornerAnchors) {
-                    val p = anchor.pose
+                val anchorPoses = cornerAnchors.map { it.pose }
+                for (p in anchorPoses) {
                     updatedAnchorCorners.add(Point2D(p.tx(), p.tz()))
                     if (canProject) {
-                        worldVec[0] = p.tx()
-                        worldVec[1] = p.ty()
-                        worldVec[2] = p.tz()
-                        worldVec[3] = 1f
-                        Matrix.multiplyMV(clipVec, 0, vpMatrix, 0, worldVec, 0)
-                        val w = clipVec[3]
-                        if (w > 0.05f) {
-                            val sx = ((clipVec[0] / w) + 1f) * 0.5f * viewportWidth
-                            val sy = (1f - (clipVec[1] / w)) * 0.5f * viewportHeight
-                            projectedCorners.add(ProjectedCorner2D(sx, sy))
-                        }
+                        projectPointToScreen(p.tx(), p.ty(), p.tz())?.let { projectedCorners.add(it) }
                     }
                 }
+                if (canProject && anchorPoses.size >= 2) {
+                    val closed = isPerimeterClosedProvider()
+                    val segCount = if (closed) anchorPoses.size else anchorPoses.size - 1
+                    for (i in 0 until segCount) {
+                        val a = anchorPoses[i]
+                        val b = anchorPoses[(i + 1) % anchorPoses.size]
+                        projectSegmentToScreen(a.tx(), a.ty(), a.tz(), b.tx(), b.ty(), b.tz())
+                            ?.let { projectedPinnedSegments.add(it) }
+                    }
+                }
+            }
+        }
+
+        // Project real auto-detected wall baselines & wall-wall corners onto the floor plane
+        val projectedAutoWalls = mutableListOf<ProjectedSegment2D>()
+        val projectedAutoCorners = mutableListOf<ProjectedCorner2D>()
+        if (canProject && displayFloorY != null) {
+            for (wall in autoDetection.mergedWalls) {
+                projectSegmentToScreen(
+                    wall.start.x, displayFloorY, wall.start.y,
+                    wall.end.x, displayFloorY, wall.end.y
+                )?.let { projectedAutoWalls.add(it) }
+            }
+            for (corner in autoDetection.corners) {
+                projectPointToScreen(corner.x, displayFloorY, corner.y)
+                    ?.let { projectedAutoCorners.add(it) }
             }
         }
 
@@ -435,14 +523,136 @@ private class ArCoreGlController(
                 isTracking = isTracking,
                 trackingHintIt = hint,
                 floorPlanesDetected = floorPlanes.size,
+                detectedWallsCount = autoDetection.mergedWalls.size,
                 floorHit = floorHit,
                 elevationWarningIt = elevationWarning,
                 realDepthSamples = depthSamples,
                 liveAnchorCorners = updatedAnchorCorners,
                 projectedCorners = projectedCorners,
+                projectedPinnedSegments = projectedPinnedSegments,
+                autoDetectedCorners = autoDetection.corners,
+                autoLoopClosed = autoDetection.isClosedLoop,
+                projectedAutoWalls = projectedAutoWalls,
+                projectedAutoCorners = projectedAutoCorners,
                 sessionError = null
             )
         )
+    }
+
+    private fun extractVerticalPlaneObservation(plane: Plane): RawVerticalPlaneObservation? {
+        val pose = plane.centerPose
+        val yAxis = pose.yAxis
+        val horizNormLen = hypot(yAxis[0], yAxis[2])
+        if (horizNormLen < 0.85f) return null
+        val nx = yAxis[0] / horizNormLen
+        val nz = yAxis[2] / horizNormLen
+        val tx = -nz
+        val tz = nx
+
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var minS = Float.POSITIVE_INFINITY
+        var maxS = Float.NEGATIVE_INFINITY
+
+        val poly = plane.polygon
+        val localPt = FloatArray(3)
+        val worldPt = FloatArray(3)
+        if (poly.remaining() >= 6) {
+            val dup = poly.duplicate()
+            while (dup.remaining() >= 2) {
+                localPt[0] = dup.get()
+                localPt[1] = 0f
+                localPt[2] = dup.get()
+                pose.transformPoint(localPt, 0, worldPt, 0)
+                if (worldPt[1] < minY) minY = worldPt[1]
+                if (worldPt[1] > maxY) maxY = worldPt[1]
+                val s = worldPt[0] * tx + worldPt[2] * tz
+                if (s < minS) minS = s
+                if (s > maxS) maxS = s
+            }
+        } else {
+            val hx = plane.extentX * 0.5f
+            val hz = plane.extentZ * 0.5f
+            val cornersLocal = arrayOf(
+                floatArrayOf(-hx, 0f, -hz),
+                floatArrayOf(hx, 0f, -hz),
+                floatArrayOf(hx, 0f, hz),
+                floatArrayOf(-hx, 0f, hz)
+            )
+            for (c in cornersLocal) {
+                pose.transformPoint(c, 0, worldPt, 0)
+                if (worldPt[1] < minY) minY = worldPt[1]
+                if (worldPt[1] > maxY) maxY = worldPt[1]
+                val s = worldPt[0] * tx + worldPt[2] * tz
+                if (s < minS) minS = s
+                if (s > maxS) maxS = s
+            }
+        }
+
+        if (!minY.isFinite() || !minS.isFinite()) return null
+        val d = pose.tx() * nx + pose.tz() * nz
+        val start = Point2D(d * nx + minS * tx, d * nz + minS * tz)
+        val end = Point2D(d * nx + maxS * tx, d * nz + maxS * tz)
+        return RawVerticalPlaneObservation(
+            start = start,
+            end = end,
+            normalX = nx,
+            normalZ = nz,
+            minY = minY,
+            maxY = maxY,
+            widthMeters = (maxS - minS).coerceAtLeast(0f),
+            heightMeters = (maxY - minY).coerceAtLeast(0f)
+        )
+    }
+
+    private fun projectPointToScreen(wx: Float, wy: Float, wz: Float): ProjectedCorner2D? {
+        worldVec[0] = wx
+        worldVec[1] = wy
+        worldVec[2] = wz
+        worldVec[3] = 1f
+        Matrix.multiplyMV(clipVec, 0, vpMatrix, 0, worldVec, 0)
+        val w = clipVec[3]
+        if (w <= 0.08f) return null
+        val sx = ((clipVec[0] / w) + 1f) * 0.5f * viewportWidth
+        val sy = (1f - (clipVec[1] / w)) * 0.5f * viewportHeight
+        return ProjectedCorner2D(sx, sy)
+    }
+
+    /**
+     * Projects a 3D world segment onto the screen with near-plane clip-space clipping (w >= 0.08),
+     * preventing lines from jumping across the viewport when one corner lies behind the camera.
+     */
+    private fun projectSegmentToScreen(
+        ax: Float, ay: Float, az: Float,
+        bx: Float, by: Float, bz: Float
+    ): ProjectedSegment2D? {
+        worldVec[0] = ax; worldVec[1] = ay; worldVec[2] = az; worldVec[3] = 1f
+        Matrix.multiplyMV(clipVecA, 0, vpMatrix, 0, worldVec, 0)
+        worldVec[0] = bx; worldVec[1] = by; worldVec[2] = bz; worldVec[3] = 1f
+        Matrix.multiplyMV(clipVecB, 0, vpMatrix, 0, worldVec, 0)
+
+        val nearW = 0.08f
+        var axc = clipVecA[0]; var ayc = clipVecA[1]; var aw = clipVecA[3]
+        var bxc = clipVecB[0]; var byc = clipVecB[1]; var bw = clipVecB[3]
+
+        if (aw < nearW && bw < nearW) return null
+        if (aw < nearW) {
+            val t = (nearW - aw) / (bw - aw)
+            axc += t * (bxc - axc)
+            ayc += t * (byc - ayc)
+            aw = nearW
+        } else if (bw < nearW) {
+            val t = (nearW - bw) / (aw - bw)
+            bxc += t * (axc - bxc)
+            byc += t * (ayc - byc)
+            bw = nearW
+        }
+
+        val sx0 = ((axc / aw) + 1f) * 0.5f * viewportWidth
+        val sy0 = (1f - (ayc / aw)) * 0.5f * viewportHeight
+        val sx1 = ((bxc / bw) + 1f) * 0.5f * viewportWidth
+        val sy1 = (1f - (byc / bw)) * 0.5f * viewportHeight
+        return ProjectedSegment2D(sx0, sy0, sx1, sy1)
     }
 
     @Suppress("DEPRECATION")

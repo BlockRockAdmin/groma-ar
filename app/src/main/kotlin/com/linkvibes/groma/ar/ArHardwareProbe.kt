@@ -141,7 +141,7 @@ object ArHardwareProbe {
         }.getOrDefault(false)
 
         val preferredConfig = Config(session).apply {
-            planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+            planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
             lightEstimationMode = Config.LightEstimationMode.DISABLED
             focusMode = Config.FocusMode.AUTO
             updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
@@ -156,7 +156,7 @@ object ArHardwareProbe {
             session.configure(preferredConfig)
             true
         }.onFailure { err ->
-            Log.w(TAG, "Preferred ARCore config rejected (${err.javaClass.simpleName}: ${err.message}); retrying minimal config", err)
+            Log.w(TAG, "Preferred ARCore config rejected (${err.javaClass.simpleName}: ${err.message}); retrying fallback", err)
         }.getOrDefault(false)
 
         if (preferredOk) {
@@ -167,7 +167,29 @@ object ArHardwareProbe {
             )
         }
 
-        // Progressive fallback: minimal guaranteed ARCore config
+        // Progressive fallback 1: HORIZONTAL_AND_VERTICAL without optional Depth / AutoFocus
+        val wallsFallbackConfig = Config(session).apply {
+            planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+            lightEstimationMode = Config.LightEstimationMode.DISABLED
+            updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+            depthMode = Config.DepthMode.DISABLED
+        }
+        val wallsFallbackOk = runCatching {
+            session.configure(wallsFallbackConfig)
+            true
+        }.onFailure { err ->
+            Log.w(TAG, "HORIZONTAL_AND_VERTICAL fallback rejected (${err.javaClass.simpleName}); retrying HORIZONTAL-only", err)
+        }.getOrDefault(false)
+
+        if (wallsFallbackOk) {
+            return ArSessionCreationResult.Success(
+                session = session,
+                depthApiSupported = false,
+                rawDepthSupported = false
+            )
+        }
+
+        // Progressive fallback 2: minimal guaranteed HORIZONTAL-only ARCore config
         val minimalConfig = Config(session).apply {
             planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
             lightEstimationMode = Config.LightEstimationMode.DISABLED

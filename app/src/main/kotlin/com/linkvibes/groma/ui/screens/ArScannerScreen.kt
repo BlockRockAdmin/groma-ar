@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DoorFront
@@ -106,6 +107,7 @@ fun ArScannerScreen(
     onArSessionClosed: (Long) -> Unit,
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
+    onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
     onCloseArPerimeter: () -> Unit,
     onPlaceManualCorner: (Point2D) -> Unit,
@@ -145,6 +147,7 @@ fun ArScannerScreen(
                 onArSessionClosed = onArSessionClosed,
                 onArCoreFrameUpdate = onArCoreFrameUpdate,
                 onAnchorCornerAdded = onAnchorCornerAdded,
+                onAutoCornersApplied = onAutoCornersApplied,
                 onAnchorPlaceRejected = onAnchorPlaceRejected,
                 onCloseArPerimeter = onCloseArPerimeter,
                 onAddOpening = onAddOpening,
@@ -263,6 +266,7 @@ private fun LiveArCoreScannerContent(
     onArSessionClosed: (Long) -> Unit,
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
+    onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
     onCloseArPerimeter: () -> Unit,
     onAddOpening: (OpeningType) -> Unit,
@@ -292,9 +296,10 @@ private fun LiveArCoreScannerContent(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // 1. Live OpenGL ES ARCore Camera Session with real per-corner Anchor tracking
+        // 1. Live OpenGL ES ARCore Camera Session with real per-corner Anchor tracking & vertical wall auto-detection
         ArCoreCameraView(
             commandBus = commandBus,
+            isPerimeterClosed = scan.isClosed,
             onSessionStarted = onArSessionStarted,
             onSessionClosed = onArSessionClosed,
             onFrameState = onArCoreFrameUpdate,
@@ -304,25 +309,54 @@ private fun LiveArCoreScannerContent(
                     commandBus.requestUndoLastAnchor()
                 }
             },
+            onAutoCornersApplied = onAutoCornersApplied,
             onAnchorPlaceRejected = onAnchorPlaceRejected,
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Live AR Overlay of Pinned Real Floor Corners & Wall Perimeter
+        // 2. Live AR Overlay: Auto-detected Wall Baselines + Wall-Wall Corners + Pinned Perimeter
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val pts = live.projectedCorners
-            if (pts.size >= 2) {
-                val path = Path()
-                pts.forEachIndexed { idx, p ->
-                    if (idx == 0) path.moveTo(p.screenX, p.screenY) else path.lineTo(p.screenX, p.screenY)
-                }
-                if (scan.isClosed) path.close()
-                drawPath(
-                    path = path,
-                    color = Color(0xFF38BDF8),
-                    style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            // Real ARCore detected vertical wall baselines on the floor
+            for (seg in live.projectedAutoWalls) {
+                drawLine(
+                    color = Color(0xFF38BDF8).copy(alpha = 0.68f),
+                    start = Offset(seg.startX, seg.startY),
+                    end = Offset(seg.endX, seg.endY),
+                    strokeWidth = 5f,
+                    cap = StrokeCap.Round,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 10f))
                 )
             }
+
+            // Real ARCore auto-detected wall-wall corner diamonds
+            for (autoPt in live.projectedAutoCorners) {
+                val cx = autoPt.screenX
+                val cy = autoPt.screenY
+                val d = 14f
+                val diamond = Path().apply {
+                    moveTo(cx, cy - d)
+                    lineTo(cx + d, cy)
+                    lineTo(cx, cy + d)
+                    lineTo(cx - d, cy)
+                    close()
+                }
+                drawCircle(color = Color(0xFFE8FF2A).copy(alpha = 0.24f), radius = 22f, center = Offset(cx, cy))
+                drawPath(diamond, color = Color(0xFFE8FF2A))
+                drawPath(diamond, color = Color(0xFF07080B), style = Stroke(width = 2.5f))
+            }
+
+            // Pinned ARCore Anchor walls (near-plane clipped so lines never jump behind camera)
+            for (seg in live.projectedPinnedSegments) {
+                drawLine(
+                    color = Color(0xFF38BDF8),
+                    start = Offset(seg.startX, seg.startY),
+                    end = Offset(seg.endX, seg.endY),
+                    strokeWidth = 6.5f,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            val pts = live.projectedCorners
             if (!scan.isClosed && pts.isNotEmpty() && hasFloorLock) {
                 val last = pts.last()
                 drawLine(
@@ -386,8 +420,9 @@ private fun LiveArCoreScannerContent(
                         Spacer(Modifier.width(7.dp))
                         val statusLabel = when {
                             live.sessionError != null -> "Errore ARCore"
-                            hasFloorLock -> "ARCore · ${live.floorPlanesDetected} piano"
-                            live.isTracking -> "ARCore · cerca pavimento"
+                            live.detectedWallsCount > 0 -> "ARCore · ${live.floorPlanesDetected} pav · ${live.detectedWallsCount} pareti"
+                            hasFloorLock -> "ARCore · ${live.floorPlanesDetected} pav"
+                            live.isTracking -> "ARCore · cerca pavimento/pareti"
                             else -> "ARCore · avvio..."
                         }
                         Text(statusLabel, style = MaterialTheme.typography.labelMedium, color = Color.White)
@@ -435,7 +470,16 @@ private fun LiveArCoreScannerContent(
             LiveScanMinimap(scan = scan, unitSystem = state.unitSystem)
         }
 
-        // 5. Bottom ARCore Control Dock (Real Floor Hit + ARCore Anchor Placement Only)
+        // 5. Bottom ARCore Control Dock (Auto Wall-Corner Apply + Hybrid Manual Floor Hit)
+        val showAutoApplyBanner = !scan.isClosed &&
+            live.autoDetectedCorners.isNotEmpty() &&
+            (scan.corners.isEmpty() || live.autoDetectedCorners.size > scan.corners.size)
+        val autoApplyLabel = if (live.autoLoopClosed && live.autoDetectedCorners.size >= 3) {
+            "Applica ${live.autoDetectedCorners.size} angoli rilevati (perimetro chiuso)"
+        } else {
+            "Usa ${live.autoDetectedCorners.size} angoli auto (+ completa a mano)"
+        }
+
         ScannerControlDock(
             scan = scan,
             unitSystem = state.unitSystem,
@@ -445,6 +489,12 @@ private fun LiveArCoreScannerContent(
                 scan.corners.isEmpty() -> "Fissa 1° Angolo"
                 scan.arPreviewSnap?.snappedToClose == true -> "Chiudi Perimetro"
                 else -> "Fissa Angolo (${scan.corners.size + 1})"
+            },
+            autoApplyLabel = if (showAutoApplyBanner) autoApplyLabel else null,
+            autoApplyIsClosed = live.autoLoopClosed && live.autoDetectedCorners.size >= 3,
+            onApplyAutoCorners = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                commandBus.requestApplyAutoCorners(live.autoDetectedCorners, live.autoLoopClosed)
             },
             onPlaceCorner = {
                 if (!scan.isClosed && scan.arPreviewSnap?.snappedToClose == true && scan.corners.size >= 3) {
@@ -878,6 +928,9 @@ private fun ScannerControlDock(
     unitSystem: UnitSystem,
     primaryEnabled: Boolean,
     primaryLabel: String,
+    autoApplyLabel: String? = null,
+    autoApplyIsClosed: Boolean = false,
+    onApplyAutoCorners: (() -> Unit)? = null,
     onPlaceCorner: () -> Unit,
     onAddOpening: (OpeningType) -> Unit,
     onUndo: () -> Unit,
@@ -904,6 +957,36 @@ private fun ScannerControlDock(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (autoApplyLabel != null && onApplyAutoCorners != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .springBounce(pressedScale = 0.97f, onClick = onApplyAutoCorners),
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (autoApplyIsClosed) palette.sageGreen else palette.spatialBlue,
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (autoApplyIsClosed) Color.White else palette.onPrimaryAccent,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = autoApplyLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (autoApplyIsClosed) Color.White else palette.onPrimaryAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column {
                     Text(
@@ -1068,7 +1151,8 @@ private fun ScannerControlDock(
 @Composable
 private fun LiveScanMinimap(scan: ActiveScanState, unitSystem: UnitSystem) {
     val palette = SpatialColors.current
-    val liveArea = remember(scan.corners) { RoomGeometryEngine.polygonArea(scan.corners) }
+    val previewAreaCorners = if (scan.corners.size >= 3) scan.corners else scan.arLive.autoDetectedCorners
+    val liveArea = remember(previewAreaCorners) { RoomGeometryEngine.polygonArea(previewAreaCorners) }
     val bg = if (palette.isDark) Color(0xEA0E1017) else SpatialColors.GlassWhite
     val lineCol = if (palette.isDark) Color(0xFFF3F5F8) else Color(0xFF1D1D1F)
 
@@ -1088,7 +1172,12 @@ private fun LiveScanMinimap(scan: ActiveScanState, unitSystem: UnitSystem) {
             ) {
                 Text("Pianta", style = MaterialTheme.typography.labelSmall, color = palette.inkSecondary)
                 Text(
-                    text = if (scan.corners.size >= 3) RoomGeometryEngine.formatArea(liveArea, unitSystem) else "—",
+                    text = when {
+                        scan.corners.size >= 3 -> RoomGeometryEngine.formatArea(liveArea, unitSystem)
+                        scan.arLive.autoLoopClosed && scan.arLive.autoDetectedCorners.size >= 3 ->
+                            "~${RoomGeometryEngine.formatArea(liveArea, unitSystem)}"
+                        else -> "—"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.spatialBlue,
                     fontWeight = FontWeight.Bold
@@ -1097,8 +1186,10 @@ private fun LiveScanMinimap(scan: ActiveScanState, unitSystem: UnitSystem) {
             Spacer(Modifier.height(4.dp))
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val previewPt = scan.arPreviewSnap?.point
+                val autoPts = scan.arLive.autoDetectedCorners
                 val allPts = buildList {
                     addAll(scan.corners)
+                    addAll(autoPts)
                     if (!scan.isClosed && previewPt != null) add(previewPt)
                 }
                 if (allPts.isEmpty()) return@Canvas
@@ -1111,6 +1202,29 @@ private fun LiveScanMinimap(scan: ActiveScanState, unitSystem: UnitSystem) {
                 val oy = size.height * 0.5f - b.centerY * scale
 
                 fun toPx(p: Point2D) = Offset(ox + p.x * scale, oy + p.y * scale)
+
+                // Translucent preview of auto-detected wall-wall corners
+                if (autoPts.size >= 2 && scan.corners.isEmpty()) {
+                    val autoPath = Path()
+                    autoPts.forEachIndexed { idx, p ->
+                        val pt = toPx(p)
+                        if (idx == 0) autoPath.moveTo(pt.x, pt.y) else autoPath.lineTo(pt.x, pt.y)
+                    }
+                    if (scan.arLive.autoLoopClosed) {
+                        autoPath.close()
+                        drawPath(autoPath, color = Color(0xFF22C55E).copy(alpha = 0.14f))
+                    }
+                    drawPath(
+                        autoPath,
+                        color = Color(0xFF38BDF8).copy(alpha = 0.75f),
+                        style = Stroke(width = 2.4f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)))
+                    )
+                }
+                if (scan.corners.isEmpty()) {
+                    autoPts.forEach { p ->
+                        drawCircle(color = Color(0xFFE8FF2A), radius = 3.5f, center = toPx(p))
+                    }
+                }
 
                 if (scan.corners.size >= 2) {
                     val path = Path()
