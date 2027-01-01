@@ -133,23 +133,15 @@ object ArHardwareProbe {
             )
         }
 
-        val autoDepthSupported = runCatching {
-            session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
-        }.getOrDefault(false)
-        val rawDepthSupported = runCatching {
-            session.isDepthModeSupported(Config.DepthMode.RAW_DEPTH_ONLY)
-        }.getOrDefault(false)
-
+        // DepthMode is intentionally forced DISABLED: some devices (e.g. Samsung Fold8 Ultra)
+        // advertise depth support but reject depth rectification at runtime (spherical_rectifier
+        // error flood). Horizontal + Vertical plane tracking + PointCloud do not require Depth API.
         val preferredConfig = Config(session).apply {
             planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
             lightEstimationMode = Config.LightEstimationMode.DISABLED
             focusMode = Config.FocusMode.AUTO
             updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
-            depthMode = when {
-                autoDepthSupported -> Config.DepthMode.AUTOMATIC
-                rawDepthSupported -> Config.DepthMode.RAW_DEPTH_ONLY
-                else -> Config.DepthMode.DISABLED
-            }
+            depthMode = Config.DepthMode.DISABLED
         }
 
         val preferredOk = runCatching {
@@ -162,12 +154,12 @@ object ArHardwareProbe {
         if (preferredOk) {
             return ArSessionCreationResult.Success(
                 session = session,
-                depthApiSupported = autoDepthSupported,
-                rawDepthSupported = rawDepthSupported
+                depthApiSupported = false,
+                rawDepthSupported = false
             )
         }
 
-        // Progressive fallback 1: HORIZONTAL_AND_VERTICAL without optional Depth / AutoFocus
+        // Progressive fallback 1: HORIZONTAL_AND_VERTICAL with default focus mode
         val wallsFallbackConfig = Config(session).apply {
             planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
             lightEstimationMode = Config.LightEstimationMode.DISABLED

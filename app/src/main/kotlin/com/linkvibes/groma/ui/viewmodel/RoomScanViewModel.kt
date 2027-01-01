@@ -60,7 +60,8 @@ data class ActiveScanState(
     val arLive: ArCoreLiveFrameState = ArCoreLiveFrameState(),
     val arPreviewSnap: SnapResult? = null,
     val arCornerCount: Int = 0,
-    val realDepthSamplesCount: Int = 0
+    val realDepthSamplesCount: Int = 0,
+    val hasAutoDetectedCorners: Boolean = false
 )
 
 data class RoomScanUiState(
@@ -541,9 +542,9 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             val rebuilt = rebuildCornersFromAnchors(anchoredCorners, s.snap90Enabled)
             val closed = closePerimeter && rebuilt.size >= 3
             val msg = if (closed) {
-                "${rebuilt.size} angoli rilevati e ancorati. Controlla o salva in 3D!"
+                "${rebuilt.size} angoli auto applicati. Controlla prima di salvare (armadi alti possono sembrare muri)."
             } else {
-                "${rebuilt.size} angoli rilevati: completa gli eventuali angoli mancanti col mirino."
+                "${rebuilt.size} angoli auto applicati: completa e controlla prima di salvare (attenzione ad armadi alti)."
             }
             state.copy(
                 scan = s.copy(
@@ -552,9 +553,33 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                     openings = emptyList(),
                     isClosed = closed,
                     arFloorElevationY = floorElevationY,
-                    arCornerCount = anchoredCorners.size
+                    arCornerCount = anchoredCorners.size,
+                    hasAutoDetectedCorners = true
                 ),
                 statusBanner = msg
+            )
+        }
+    }
+
+    fun onAutoCornersAppended(
+        appendedCorners: List<Point2D>,
+        floorElevationY: Float
+    ) {
+        _uiState.update { state ->
+            val s = state.scan
+            if (s.mode != ScannerMode.ARCORE || appendedCorners.isEmpty()) return@update state
+            val nextRaw = s.rawAnchorCorners + appendedCorners
+            val rebuilt = rebuildCornersFromAnchors(nextRaw, s.snap90Enabled)
+            state.copy(
+                scan = s.copy(
+                    corners = rebuilt,
+                    rawAnchorCorners = nextRaw,
+                    isClosed = false,
+                    arFloorElevationY = floorElevationY,
+                    arCornerCount = nextRaw.size,
+                    hasAutoDetectedCorners = true
+                ),
+                statusBanner = "Uniti +${appendedCorners.size} angoli auto mantenendo i tuoi punti e infissi. Controlla prima di salvare."
             )
         }
     }

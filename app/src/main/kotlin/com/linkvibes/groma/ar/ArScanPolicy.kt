@@ -140,3 +140,28 @@ fun rebuildCornersFromAnchors(
     }
     return result
 }
+
+/**
+ * Selects only those auto-detected corners that are not already covered by existing manual corners
+ * (within [duplicateToleranceMeters]), preserving every manual corner and opening when merging.
+ */
+fun selectNewAutoCornersForMerge(
+    existingCorners: List<Point2D>,
+    autoCorners: List<Point2D>,
+    duplicateToleranceMeters: Float = 0.35f
+): List<Point2D> {
+    if (autoCorners.isEmpty()) return emptyList()
+    val accepted = mutableListOf<Point2D>()
+    for (candidate in autoCorners) {
+        val nearExisting = existingCorners.any {
+            RoomGeometryEngine.distance(it, candidate) <= duplicateToleranceMeters
+        }
+        val nearAccepted = accepted.any {
+            RoomGeometryEngine.distance(it, candidate) <= duplicateToleranceMeters
+        }
+        if (!nearExisting && !nearAccepted) {
+            accepted.add(candidate)
+        }
+    }
+    return accepted
+}

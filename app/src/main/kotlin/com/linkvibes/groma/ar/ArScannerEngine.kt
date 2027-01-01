@@ -123,30 +123,12 @@ object ArCoreHitTester {
     }
 
     /**
-     * Reads real depth/feature point count from the live ARCore frame.
-     * Uses Depth API 16-bit depth image when available; otherwise reads ARCore's real 3D PointCloud.
-     * Returns 0 if no real data is available in the current frame.
+     * Reads real 3D feature point count from the live ARCore PointCloud.
+     * Avoids calling acquireDepthImage16Bits() because DepthMode is intentionally DISABLED
+     * to prevent depth-rectifier errors on devices like Samsung Fold8 Ultra.
+     * Returns 0 if no real point-cloud data is available in the current frame.
      */
     fun readRealDepthSamples(frame: Frame): Int {
-        val depthCount = runCatching {
-            frame.acquireDepthImage16Bits().use { image ->
-                val plane = image.planes.firstOrNull() ?: return@use 0
-                val buffer = plane.buffer.asShortBuffer()
-                val total = buffer.remaining()
-                val step = (total / 1200).coerceAtLeast(1)
-                var valid = 0
-                var i = 0
-                while (i < total) {
-                    val depthMm = buffer.get(i).toInt() and 0xFFFF
-                    if (depthMm in 150..12000) valid++
-                    i += step
-                }
-                valid * step
-            }
-        }.getOrDefault(0)
-
-        if (depthCount > 0) return depthCount
-
         return runCatching {
             frame.acquirePointCloud().use { cloud ->
                 cloud.points.remaining() / 4

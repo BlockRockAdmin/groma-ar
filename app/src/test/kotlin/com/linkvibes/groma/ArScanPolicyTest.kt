@@ -7,6 +7,7 @@ import com.linkvibes.groma.ar.ArScanSessionGuard
 import com.linkvibes.groma.ar.FloorElevationCheck
 import com.linkvibes.groma.ar.FloorPlanePolicy
 import com.linkvibes.groma.ar.rebuildCornersFromAnchors
+import com.linkvibes.groma.ar.selectNewAutoCornersForMerge
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Point2D
 import org.junit.Assert.assertEquals
@@ -279,5 +280,28 @@ class ArScanPolicyTest {
             ArHardwareProbe.mapAvailability(null)
         )
         assertNotNull(ArCoreSupportStatus.CHECKING.labelIt)
+    }
+
+    @Test
+    fun mergeAutoCornersWithManual_preservesManualPointsAndSkipsNearbyDuplicates() {
+        val manualCorners = listOf(
+            Point2D(0.00f, 0.00f),
+            Point2D(4.02f, 0.03f)
+        )
+        val autoCorners = listOf(
+            Point2D(0.05f, -0.04f), // duplicate of manual corner #0 (~6 cm away)
+            Point2D(3.98f, 0.01f),  // duplicate of manual corner #1 (~4 cm away)
+            Point2D(4.00f, 3.00f),  // genuinely new corner #2
+            Point2D(0.00f, 3.00f)   // genuinely new corner #3
+        )
+
+        val newOnly = selectNewAutoCornersForMerge(manualCorners, autoCorners)
+        assertEquals(2, newOnly.size)
+        assertEquals(Point2D(4.00f, 3.00f), newOnly[0])
+        assertEquals(Point2D(0.00f, 3.00f), newOnly[1])
+
+        // If all auto corners already exist manually, nothing redundant is added
+        val emptyWhenCovered = selectNewAutoCornersForMerge(manualCorners + newOnly, autoCorners)
+        assertTrue(emptyWhenCovered.isEmpty())
     }
 }

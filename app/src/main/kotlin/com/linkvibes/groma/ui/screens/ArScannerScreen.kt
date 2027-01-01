@@ -41,7 +41,9 @@ import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.GetApp
 import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.Window
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -87,6 +89,7 @@ import com.linkvibes.groma.ar.ArCoreCameraView
 import com.linkvibes.groma.ar.ArCoreLiveFrameState
 import com.linkvibes.groma.ar.ArCoreSupportStatus
 import com.linkvibes.groma.ar.ArSessionCommandBus
+import com.linkvibes.groma.ar.selectNewAutoCornersForMerge
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
@@ -108,6 +111,7 @@ fun ArScannerScreen(
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
+    onAutoCornersAppended: (List<Point2D>, Float) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
     onCloseArPerimeter: () -> Unit,
     onPlaceManualCorner: (Point2D) -> Unit,
@@ -148,6 +152,7 @@ fun ArScannerScreen(
                 onArCoreFrameUpdate = onArCoreFrameUpdate,
                 onAnchorCornerAdded = onAnchorCornerAdded,
                 onAutoCornersApplied = onAutoCornersApplied,
+                onAutoCornersAppended = onAutoCornersAppended,
                 onAnchorPlaceRejected = onAnchorPlaceRejected,
                 onCloseArPerimeter = onCloseArPerimeter,
                 onAddOpening = onAddOpening,
@@ -259,6 +264,11 @@ private fun CameraPermissionPrompt(
  * Full-screen OpenGL ES ARCore camera feed + real floor-plane hit-testing at the center reticle +
  * projected floor corners + live 2D minimap. Zero simulation.
  */
+private data class PendingAutoApply(
+    val corners: List<Point2D>,
+    val closePerimeter: Boolean
+)
+
 @Composable
 private fun LiveArCoreScannerContent(
     state: RoomScanUiState,
@@ -267,6 +277,7 @@ private fun LiveArCoreScannerContent(
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
+    onAutoCornersAppended: (List<Point2D>, Float) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
     onCloseArPerimeter: () -> Unit,
     onAddOpening: (OpeningType) -> Unit,
@@ -284,6 +295,7 @@ private fun LiveArCoreScannerContent(
     val live = scan.arLive
     val hit = live.floorHit
     val hasFloorLock = live.isTracking && hit != null
+    var pendingAutoApply by remember { mutableStateOf<PendingAutoApply?>(null) }
 
     LaunchedEffect(scan.arPreviewSnap?.snappedToClose) {
         if (scan.arPreviewSnap?.snappedToClose == true) {
@@ -310,6 +322,7 @@ private fun LiveArCoreScannerContent(
                 }
             },
             onAutoCornersApplied = onAutoCornersApplied,
+            onAutoCornersAppended = onAutoCornersAppended,
             onAnchorPlaceRejected = onAnchorPlaceRejected,
             modifier = Modifier.fillMaxSize()
         )
@@ -471,13 +484,19 @@ private fun LiveArCoreScannerContent(
         }
 
         // 5. Bottom ARCore Control Dock (Auto Wall-Corner Apply + Hybrid Manual Floor Hit)
+        val newAutoCorners = remember(scan.corners, live.autoDetectedCorners) {
+            selectNewAutoCornersForMerge(scan.corners, live.autoDetectedCorners)
+        }
         val showAutoApplyBanner = !scan.isClosed &&
             live.autoDetectedCorners.isNotEmpty() &&
-            (scan.corners.isEmpty() || live.autoDetectedCorners.size > scan.corners.size)
-        val autoApplyLabel = if (live.autoLoopClosed && live.autoDetectedCorners.size >= 3) {
-            "Applica ${live.autoDetectedCorners.size} angoli rilevati (perimetro chiuso)"
-        } else {
-            "Usa ${live.autoDetectedCorners.size} angoli auto (+ completa a mano)"
+            (scan.corners.isEmpty() || newAutoCorners.isNotEmpty())
+        val autoApplyLabel = when {
+            scan.corners.isNotEmpty() || scan.openings.isNotEmpty() ->
+                "Unisci o applica ${live.autoDetectedCorners.size} angoli auto"
+            live.autoLoopClosed && live.autoDetectedCorners.size >= 3 ->
+                "Applica ${live.autoDetectedCorners.size} angoli rilevati (perimetro chiuso)"
+            else ->
+                "Usa ${live.autoDetectedCorners.size} angoli auto (+ completa a mano)"
         }
 
         ScannerControlDock(
@@ -491,10 +510,18 @@ private fun LiveArCoreScannerContent(
                 else -> "Fissa Angolo (${scan.corners.size + 1})"
             },
             autoApplyLabel = if (showAutoApplyBanner) autoApplyLabel else null,
-            autoApplyIsClosed = live.autoLoopClosed && live.autoDetectedCorners.size >= 3,
+            autoApplyIsClosed = scan.corners.isEmpty() && live.autoLoopClosed && live.autoDetectedCorners.size >= 3,
+            showAutoCheckWarning = scan.hasAutoDetectedCorners,
             onApplyAutoCorners = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                commandBus.requestApplyAutoCorners(live.autoDetectedCorners, live.autoLoopClosed)
+                if (scan.corners.isEmpty() && scan.openings.isEmpty()) {
+                    commandBus.requestApplyAutoCorners(live.autoDetectedCorners, live.autoLoopClosed)
+                } else {
+                    pendingAutoApply = PendingAutoApply(
+                        corners = live.autoDetectedCorners,
+                        closePerimeter = live.autoLoopClosed
+                    )
+                }
             },
             onPlaceCorner = {
                 if (!scan.isClosed && scan.arPreviewSnap?.snappedToClose == true && scan.corners.size >= 3) {
@@ -525,6 +552,67 @@ private fun LiveArCoreScannerContent(
                 .align(Alignment.BottomCenter)
                 .padding(start = 16.dp, end = 16.dp, bottom = 100.dp)
         )
+
+        pendingAutoApply?.let { pending ->
+            val mergeable = selectNewAutoCornersForMerge(scan.corners, pending.corners)
+            val openingsNote = if (scan.openings.isNotEmpty()) " e ${scan.openings.size} infissi" else ""
+            AlertDialog(
+                onDismissRequest = { pendingAutoApply = null },
+                title = { Text("Come vuoi applicare gli angoli auto?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Hai già ${scan.corners.size} angoli$openingsNote inseriti a mano. " +
+                                "Scegli \"Unisci\" per tenere i tuoi punti e aggiungere solo i nuovi angoli rilevati, " +
+                                "oppure \"Sostituisci\" per ripartire dai ${pending.corners.size} angoli auto."
+                        )
+                        Text(
+                            text = "Nota: controlla sempre gli angoli prima di salvare, perché un armadio alto a tutta parete può essere rilevato come muro.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.inkSecondary
+                        )
+                    }
+                },
+                confirmButton = {
+                    if (mergeable.isNotEmpty()) {
+                        Button(
+                            onClick = {
+                                commandBus.requestAppendAutoCorners(mergeable)
+                                pendingAutoApply = null
+                            }
+                        ) {
+                            Text("Unisci (+${mergeable.size})")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                commandBus.requestApplyAutoCorners(pending.corners, pending.closePerimeter)
+                                pendingAutoApply = null
+                            }
+                        ) {
+                            Text("Sostituisci tutto")
+                        }
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { pendingAutoApply = null }) {
+                            Text("Annulla")
+                        }
+                        if (mergeable.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    commandBus.requestApplyAutoCorners(pending.corners, pending.closePerimeter)
+                                    pendingAutoApply = null
+                                }
+                            ) {
+                                Text("Sostituisci tutto", color = Color(0xFFD97706))
+                            }
+                        }
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -930,6 +1018,7 @@ private fun ScannerControlDock(
     primaryLabel: String,
     autoApplyLabel: String? = null,
     autoApplyIsClosed: Boolean = false,
+    showAutoCheckWarning: Boolean = false,
     onApplyAutoCorners: (() -> Unit)? = null,
     onPlaceCorner: () -> Unit,
     onAddOpening: (OpeningType) -> Unit,
@@ -957,6 +1046,33 @@ private fun ScannerControlDock(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (showAutoCheckWarning) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFF59E0B).copy(alpha = if (forceDarkDock) 0.18f else 0.14f),
+                    border = BorderStroke(0.8.dp, Color(0xFFF59E0B).copy(alpha = 0.55f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = Color(0xFFD97706),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = "Controlla gli angoli prima di salvare: un armadio alto a tutta parete può essere rilevato come muro.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = dockInk
+                        )
+                    }
+                }
+            }
+
             if (autoApplyLabel != null && onApplyAutoCorners != null) {
                 Surface(
                     modifier = Modifier

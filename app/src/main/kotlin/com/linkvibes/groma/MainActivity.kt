@@ -195,6 +195,7 @@ private fun RoomScanApp(
                     onArCoreFrameUpdate = viewModel::onArCoreFrameUpdate,
                     onAnchorCornerAdded = viewModel::onAnchorCornerAdded,
                     onAutoCornersApplied = viewModel::onAutoCornersApplied,
+                    onAutoCornersAppended = viewModel::onAutoCornersAppended,
                     onAnchorPlaceRejected = viewModel::onAnchorPlaceRejected,
                     onCloseArPerimeter = viewModel::closeArPerimeter,
                     onPlaceManualCorner = viewModel::placeCornerManual,

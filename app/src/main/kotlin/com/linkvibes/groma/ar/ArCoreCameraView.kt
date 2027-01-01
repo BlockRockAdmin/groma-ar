@@ -43,6 +43,7 @@ sealed interface ArAnchorCommand {
     data object UndoLast : ArAnchorCommand
     data object ClearAll : ArAnchorCommand
     data class ApplyAutoCorners(val corners: List<Point2D>, val closePerimeter: Boolean) : ArAnchorCommand
+    data class AppendAutoCorners(val newCorners: List<Point2D>) : ArAnchorCommand
 }
 
 /**
@@ -69,6 +70,12 @@ class ArSessionCommandBus {
             queue.add(ArAnchorCommand.ApplyAutoCorners(corners, closePerimeter))
         }
     }
+
+    fun requestAppendAutoCorners(newCorners: List<Point2D>) {
+        if (newCorners.isNotEmpty()) {
+            queue.add(ArAnchorCommand.AppendAutoCorners(newCorners))
+        }
+    }
 }
 
 private val sessionIdCounter = AtomicLong(1L)
@@ -89,6 +96,7 @@ fun ArCoreCameraView(
     onFrameState: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Unit,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
+    onAutoCornersAppended: (List<Point2D>, Float) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -100,6 +108,7 @@ fun ArCoreCameraView(
     val latestOnFrame = rememberUpdatedState(onFrameState)
     val latestOnAdded = rememberUpdatedState(onAnchorCornerAdded)
     val latestOnAutoApplied = rememberUpdatedState(onAutoCornersApplied)
+    val latestOnAutoAppended = rememberUpdatedState(onAutoCornersAppended)
     val latestOnRejected = rememberUpdatedState(onAnchorPlaceRejected)
 
     val controller = remember(context, commandBus) {
@@ -112,6 +121,7 @@ fun ArCoreCameraView(
             onFrameState = { latestOnFrame.value(it) },
             onAnchorCornerAdded = { pt, elevY -> latestOnAdded.value(pt, elevY) },
             onAutoCornersApplied = { pts, elevY, closed -> latestOnAutoApplied.value(pts, elevY, closed) },
+            onAutoCornersAppended = { pts, elevY -> latestOnAutoAppended.value(pts, elevY) },
             onAnchorPlaceRejected = { latestOnRejected.value(it) }
         )
     }
@@ -168,6 +178,7 @@ private class ArCoreGlController(
     private val onFrameState: (ArCoreLiveFrameState) -> Unit,
     private val onAnchorCornerAdded: (Point2D, Float) -> Unit,
     private val onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
+    private val onAutoCornersAppended: (List<Point2D>, Float) -> Unit,
     private val onAnchorPlaceRejected: (String) -> Unit
 ) : GLSurfaceView.Renderer {
 
@@ -437,6 +448,46 @@ private class ArCoreGlController(
                         } else {
                             mainHandler.post {
                                 onAnchorPlaceRejected("Impossibile ancorare gli angoli rilevati in questo frame: riprova.")
+                            }
+                        }
+                    }
+                }
+                is ArAnchorCommand.AppendAutoCorners -> {
+                    val targetFloorY = lockedFloorY ?: lowestTrackedY
+                    if (!isTracking || targetFloorY == null) {
+                        mainHandler.post {
+                            onAnchorPlaceRejected("Inquadra prima il pavimento per fissare la quota degli angoli rilevati.")
+                        }
+                    } else {
+                        val addedAnchors = mutableListOf<Anchor>()
+                        val addedPoints = mutableListOf<Point2D>()
+                        synchronized(sessionLock) {
+                            if (session === activeSession && isResumed) {
+                                for (pt in cmd.newCorners) {
+                                    val anchor = runCatching {
+                                        activeSession.createAnchor(Pose.makeTranslation(pt.x, targetFloorY, pt.y))
+                                    }.getOrNull()
+                                    if (anchor != null) {
+                                        addedAnchors.add(anchor)
+                                        val p = anchor.pose
+                                        addedPoints.add(Point2D(p.tx(), p.tz()))
+                                    }
+                                }
+                                if (addedAnchors.isNotEmpty()) {
+                                    cornerAnchors.addAll(addedAnchors)
+                                    if (lastLockedFloorY == null) {
+                                        lastLockedFloorY = targetFloorY
+                                    }
+                                }
+                            }
+                        }
+                        if (addedPoints.isNotEmpty()) {
+                            mainHandler.post {
+                                onAutoCornersAppended(addedPoints, targetFloorY)
+                            }
+                        } else {
+                            mainHandler.post {
+                                onAnchorPlaceRejected("Impossibile ancorare gli angoli aggiuntivi in questo frame: riprova.")
                             }
                         }
                     }
