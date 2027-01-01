@@ -44,18 +44,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
+import com.linkvibes.groma.domain.model.FurnitureItem
+import com.linkvibes.groma.domain.model.FurnitureType
 import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
 import com.linkvibes.groma.domain.model.RoomModel
@@ -80,6 +85,7 @@ fun FloorPlan2DScreen(
     onAddOpening: (String, Int, OpeningType) -> Unit,
     onOpenExport: () -> Unit
 ) {
+    val palette = SpatialColors.current
     val project = state.activeProject
     val roomsToShow = remember(project, state.selectedRoomId, state.showWholeHouseIn2D) {
         when {
@@ -94,7 +100,6 @@ fun FloorPlan2DScreen(
     var targetPanY by remember { mutableFloatStateOf(0f) }
     var selectedWallIdx by remember(state.selectedRoomId) { mutableIntStateOf(0) }
 
-    // Smooth spring-interpolated camera pan & zoom
     val smoothZoom by animateFloatAsState(
         targetValue = targetZoom,
         animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
@@ -116,10 +121,10 @@ fun FloorPlan2DScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SpatialColors.CanvasBg)
+            .background(palette.canvasBg)
             .padding(bottom = 94.dp)
     ) {
-        // Clean Apple Top Bar with Sliding Segmented Control
+        // Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -145,26 +150,28 @@ fun FloorPlan2DScreen(
                 Surface(
                     modifier = Modifier.springBounce(onClick = { targetZoom = 1f; targetPanX = 0f; targetPanY = 0f }),
                     shape = CircleShape,
-                    color = SpatialColors.SurfacePure,
-                    shadowElevation = 2.dp
+                    color = palette.surfacePure,
+                    shadowElevation = 2.dp,
+                    border = BorderStroke(0.6.dp, palette.hairline)
                 ) {
                     Icon(
                         Icons.Outlined.CenterFocusWeak,
                         contentDescription = "Centra",
-                        tint = SpatialColors.InkPrimary,
+                        tint = palette.inkPrimary,
                         modifier = Modifier.padding(9.dp).size(18.dp)
                     )
                 }
                 Surface(
                     modifier = Modifier.springBounce(onClick = onOpenExport),
                     shape = CircleShape,
-                    color = SpatialColors.SurfacePure,
-                    shadowElevation = 2.dp
+                    color = palette.surfacePure,
+                    shadowElevation = 2.dp,
+                    border = BorderStroke(0.6.dp, palette.hairline)
                 ) {
                     Icon(
                         Icons.Outlined.IosShare,
                         contentDescription = "Esporta SVG",
-                        tint = SpatialColors.SpatialBlue,
+                        tint = palette.spatialBlue,
                         modifier = Modifier.padding(9.dp).size(18.dp)
                     )
                 }
@@ -189,13 +196,14 @@ fun FloorPlan2DScreen(
                             selectedWallIdx = 0
                         }),
                         shape = RoundedCornerShape(999.dp),
-                        color = if (selected) accent else SpatialColors.SurfacePure,
-                        shadowElevation = if (selected) 3.dp else 1.dp
+                        color = if (selected) accent else palette.surfacePure,
+                        shadowElevation = if (selected) 3.dp else 1.dp,
+                        border = if (!selected && palette.isDark) BorderStroke(0.6.dp, palette.hairline) else null
                     ) {
                         Text(
                             text = room.name,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) Color.White else SpatialColors.InkSecondary,
+                            color = if (selected) Color.White else palette.inkSecondary,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
@@ -204,15 +212,16 @@ fun FloorPlan2DScreen(
             Spacer(Modifier.height(10.dp))
         }
 
-        // Sunlit Architectural Drafting Paper Blueprint Canvas
+        // Architectural Studio Blueprint Paper Canvas
         Surface(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .shadow(8.dp, RoundedCornerShape(24.dp), ambientColor = SpatialColors.ShadowTint, spotColor = SpatialColors.ShadowTint),
+                .shadow(8.dp, RoundedCornerShape(24.dp), ambientColor = palette.shadowTint, spotColor = palette.shadowTint),
             shape = RoundedCornerShape(24.dp),
-            color = SpatialColors.SurfacePure
+            color = palette.blueprintPaper,
+            border = if (palette.isDark) BorderStroke(0.8.dp, palette.hairline) else null
         ) {
             Box(
                 modifier = Modifier
@@ -236,28 +245,33 @@ fun FloorPlan2DScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Soft Architectural Legend Pill
+                // Architectural North Compass Medallion (Top-Left)
+                NorthCompassBadge(
+                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                )
+
+                // Architectural Legend Pill (Top-Right)
                 Surface(
                     modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
                     shape = RoundedCornerShape(999.dp),
-                    color = Color(0xECFFFFFF),
+                    color = palette.dockGlassBg,
                     shadowElevation = 2.dp,
-                    border = BorderStroke(0.6.dp, SpatialColors.Hairline)
+                    border = BorderStroke(0.6.dp, palette.hairline)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LegendDot("Porta", SpatialColors.WarmOak)
-                        LegendDot("Finestra", SpatialColors.SpatialBlueSoft)
-                        LegendDot("Arco", SpatialColors.SageGreen)
+                        LegendDot("Porta", palette.warmOak)
+                        LegendDot("Finestra", palette.spatialBlueSoft)
+                        LegendDot("Arco", palette.sageGreen)
                     }
                 }
             }
         }
 
-        // Clean White Wall Calibration Card
+        // Wall Precision Calibration Card
         val activeRoom = state.selectedRoom
         if (activeRoom != null && activeRoom.corners.size >= 3) {
             val metrics = remember(activeRoom) { RoomGeometryEngine.computeRoomMetrics(activeRoom) }
@@ -268,9 +282,10 @@ fun FloorPlan2DScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .shadow(6.dp, RoundedCornerShape(22.dp), ambientColor = SpatialColors.ShadowTint, spotColor = SpatialColors.ShadowTint),
+                    .shadow(6.dp, RoundedCornerShape(22.dp), ambientColor = palette.shadowTint, spotColor = palette.shadowTint),
                 shape = RoundedCornerShape(22.dp),
-                color = SpatialColors.SurfacePure
+                color = palette.surfacePure,
+                border = if (palette.isDark) BorderStroke(0.6.dp, palette.hairline) else null
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -284,12 +299,12 @@ fun FloorPlan2DScreen(
                         Text(
                             text = "${activeRoom.name} · ${RoomGeometryEngine.formatArea(metrics.floorAreaSqm, state.unitSystem)}",
                             style = MaterialTheme.typography.titleMedium,
-                            color = SpatialColors.InkPrimary
+                            color = palette.inkPrimary
                         )
                         Text(
                             text = "Calibrazione",
                             style = MaterialTheme.typography.labelSmall,
-                            color = SpatialColors.SpatialBlue
+                            color = palette.spatialBlue
                         )
                     }
 
@@ -305,13 +320,13 @@ fun FloorPlan2DScreen(
                                     if (state.showWholeHouseIn2D) onSetWholeHouse(false)
                                 }),
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (isSel) SpatialColors.SurfaceTinted else SpatialColors.CanvasBg,
-                                border = if (isSel) BorderStroke(1.dp, SpatialColors.SpatialBlue.copy(alpha = 0.4f)) else null
+                                color = if (isSel) palette.surfaceTinted else palette.canvasBg,
+                                border = if (isSel) BorderStroke(1.dp, palette.spatialBlue.copy(alpha = 0.45f)) else null
                             ) {
                                 Text(
                                     text = "P${idx + 1} · ${RoomGeometryEngine.formatLength(len, state.unitSystem)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSel) SpatialColors.SpatialBlue else SpatialColors.InkSecondary,
+                                    color = if (isSel) palette.spatialBlue else palette.inkSecondary,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                 )
                             }
@@ -327,22 +342,22 @@ fun FloorPlan2DScreen(
                             Surface(
                                 modifier = Modifier.springBounce(onClick = { onUpdateWallLength(activeRoom.id, safeWallIdx, currentLen - 0.10f) }),
                                 shape = CircleShape,
-                                color = SpatialColors.CanvasBg
+                                color = palette.canvasBg
                             ) {
-                                Icon(Icons.Outlined.Remove, contentDescription = "-10cm", tint = SpatialColors.InkPrimary, modifier = Modifier.padding(7.dp).size(17.dp))
+                                Icon(Icons.Outlined.Remove, contentDescription = "-10cm", tint = palette.inkPrimary, modifier = Modifier.padding(7.dp).size(17.dp))
                             }
                             Text(
                                 text = "  ${RoomGeometryEngine.formatLength(currentLen, state.unitSystem)}  ",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = SpatialColors.InkPrimary,
+                                color = palette.inkPrimary,
                                 fontWeight = FontWeight.Bold
                             )
                             Surface(
                                 modifier = Modifier.springBounce(onClick = { onUpdateWallLength(activeRoom.id, safeWallIdx, currentLen + 0.10f) }),
                                 shape = CircleShape,
-                                color = SpatialColors.CanvasBg
+                                color = palette.canvasBg
                             ) {
-                                Icon(Icons.Outlined.Add, contentDescription = "+10cm", tint = SpatialColors.InkPrimary, modifier = Modifier.padding(7.dp).size(17.dp))
+                                Icon(Icons.Outlined.Add, contentDescription = "+10cm", tint = palette.inkPrimary, modifier = Modifier.padding(7.dp).size(17.dp))
                             }
                         }
 
@@ -350,23 +365,23 @@ fun FloorPlan2DScreen(
                             Surface(
                                 modifier = Modifier.springBounce(onClick = { onAddOpening(activeRoom.id, safeWallIdx, OpeningType.DOOR) }),
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color(0x22F59E0B)
+                                color = palette.warmOak.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
                             ) {
                                 Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Outlined.DoorFront, contentDescription = null, tint = SpatialColors.WarmOak, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Outlined.DoorFront, contentDescription = null, tint = palette.warmOak, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(3.dp))
-                                    Text("Porta", style = MaterialTheme.typography.labelSmall, color = SpatialColors.WarmOak)
+                                    Text("Porta", style = MaterialTheme.typography.labelSmall, color = palette.warmOak)
                                 }
                             }
                             Surface(
                                 modifier = Modifier.springBounce(onClick = { onAddOpening(activeRoom.id, safeWallIdx, OpeningType.WINDOW) }),
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color(0x2238BDF8)
+                                color = palette.spatialBlueSoft.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
                             ) {
                                 Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Outlined.Window, contentDescription = null, tint = SpatialColors.SpatialBlueSoft, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Outlined.Window, contentDescription = null, tint = palette.spatialBlueSoft, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(3.dp))
-                                    Text("Finestra", style = MaterialTheme.typography.labelSmall, color = SpatialColors.SpatialBlueSoft)
+                                    Text("Finestra", style = MaterialTheme.typography.labelSmall, color = palette.spatialBlueSoft)
                                 }
                             }
                         }
@@ -378,11 +393,44 @@ fun FloorPlan2DScreen(
 }
 
 @Composable
+private fun NorthCompassBadge(modifier: Modifier = Modifier) {
+    val palette = SpatialColors.current
+    Surface(
+        modifier = modifier.size(34.dp),
+        shape = CircleShape,
+        color = palette.dockGlassBg,
+        shadowElevation = 2.dp,
+        border = BorderStroke(0.6.dp, palette.hairline)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Canvas(modifier = Modifier.fillMaxSize().padding(5.dp)) {
+                val cx = size.width * 0.5f
+                val arrow = Path().apply {
+                    moveTo(cx, 2f)
+                    lineTo(cx + 5f, size.height * 0.48f)
+                    lineTo(cx, size.height * 0.36f)
+                    lineTo(cx - 5f, size.height * 0.48f)
+                    close()
+                }
+                drawPath(arrow, color = palette.spatialBlue)
+            }
+            Text(
+                text = "N",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.inkSecondary,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun LegendDot(label: String, color: Color) {
+    val palette = SpatialColors.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
         Spacer(Modifier.width(4.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = SpatialColors.InkSecondary)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = palette.inkSecondary)
     }
 }
 
@@ -396,42 +444,55 @@ private fun ArchitecturalPaperCanvas(
     pan: Offset,
     modifier: Modifier = Modifier
 ) {
-    val dimBgPaint = remember {
+    val palette = SpatialColors.current
+    val dimBgColor = palette.dockGlassBg.toArgb()
+    val dimBorderColor = palette.hairline.toArgb()
+    val inkColor = palette.inkPrimary.toArgb()
+    val secColor = palette.inkSecondary.toArgb()
+
+    val dimBgPaint = remember(dimBgColor) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#E60E1017")
+            color = dimBgColor
             style = Paint.Style.FILL
-            setShadowLayer(6f, 0f, 2f, android.graphics.Color.parseColor("#66000000"))
+            setShadowLayer(6f, 0f, 2f, android.graphics.Color.parseColor("#18000000"))
         }
     }
-    val dimBorderPaint = remember {
+    val dimBorderPaint = remember(dimBorderColor) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#44E8FF2A")
+            color = dimBorderColor
             style = Paint.Style.STROKE
             strokeWidth = 1.5f
         }
     }
-    val dimPaint = remember {
+    val dimPaint = remember(inkColor) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#E8FF2A")
+            color = inkColor
             textSize = 24f
             isFakeBoldText = true
             textAlign = Paint.Align.CENTER
         }
     }
-    val roomTitlePaint = remember {
+    val roomTitlePaint = remember(inkColor) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#F3F5F8")
-            textSize = 30f
+            color = inkColor
+            textSize = 28f
             isFakeBoldText = true
             textAlign = Paint.Align.CENTER
         }
     }
     val roomAreaPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#38BDF8")
-            textSize = 26f
+            textSize = 24f
             isFakeBoldText = true
             textAlign = Paint.Align.CENTER
+        }
+    }
+    val scaleLabelPaint = remember(secColor) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = secColor
+            textSize = 21f
+            isFakeBoldText = true
+            textAlign = Paint.Align.LEFT
         }
     }
 
@@ -449,8 +510,7 @@ private fun ArchitecturalPaperCanvas(
 
         fun worldToPx(p: Point2D) = Offset(originX + p.x * scale, originY + p.y * scale)
 
-        // GROMA Obsidian CAD Blueprint Grid
-        drawRect(color = Color(0xFF06070A))
+        // Architectural Drafting Grid
         val startX = floor(((-originX) / scale).toDouble()).toInt() - 1
         val endX = floor(((size.width - originX) / scale).toDouble()).toInt() + 1
         val startY = floor(((-originY) / scale).toDouble()).toInt() - 1
@@ -459,7 +519,7 @@ private fun ArchitecturalPaperCanvas(
         for (gx in startX..endX) {
             val x = originX + gx * scale
             drawLine(
-                color = if (gx % 5 == 0) Color(0x1EFFFFFF) else Color(0x0DFFFFFF),
+                color = if (gx % 5 == 0) palette.blueprintGridMajor else palette.blueprintGridMinor,
                 start = Offset(x, 0f),
                 end = Offset(x, size.height),
                 strokeWidth = if (gx % 5 == 0) 1.4f else 0.8f
@@ -468,56 +528,60 @@ private fun ArchitecturalPaperCanvas(
         for (gy in startY..endY) {
             val y = originY + gy * scale
             drawLine(
-                color = if (gy % 5 == 0) Color(0x1EFFFFFF) else Color(0x0DFFFFFF),
+                color = if (gy % 5 == 0) palette.blueprintGridMajor else palette.blueprintGridMinor,
                 start = Offset(0f, y),
                 end = Offset(size.width, y),
                 strokeWidth = if (gy % 5 == 0) 1.4f else 0.8f
             )
         }
 
-        // PASS 1: Draw all rooms' floors, furniture, walls, openings, and corners
+        val furnitureFill = if (palette.isDark) Color(0xFF2B2F3B) else Color(0xFFF0F1F5)
+        val furnitureStroke = if (palette.isDark) Color(0xFF565D70) else Color(0xFFAEB4C0)
+
+        // PASS 1: Room floors, True CAD Furniture Symbols, Thick Walls, Openings, Vertices
         for (room in rooms) {
             val wc = RoomGeometryEngine.worldCorners(room)
             if (wc.size < 3) continue
             val isHighlighted = room.id == highlightedRoomId
             val accent = Color(room.category.accentColorHex)
 
-            // Soft pastel floor wash
             val polyPath = Path()
             wc.forEachIndexed { idx, p ->
                 val pt = worldToPx(p)
                 if (idx == 0) polyPath.moveTo(pt.x, pt.y) else polyPath.lineTo(pt.x, pt.y)
             }
             polyPath.close()
-            drawPath(polyPath, color = accent.copy(alpha = if (isHighlighted) 0.11f else 0.06f))
+            drawPath(polyPath, color = accent.copy(alpha = if (isHighlighted) 0.13f else 0.07f))
 
-            // Minimalist architectural furniture blocks
+            // Detailed Architectural CAD Furniture Symbols
             for (item in room.furniture) {
-                val cx = item.centerX + room.offsetX
-                val cy = item.centerY + room.offsetY
-                val hw = item.widthMeters * 0.5f
-                val hd = item.depthMeters * 0.5f
-                val topLeft = worldToPx(Point2D(cx - hw, cy - hd))
-                val boxSize = Size(item.widthMeters * scale, item.depthMeters * scale)
-                drawRect(color = Color(0xFF141822).copy(alpha = 0.88f), topLeft = topLeft, size = boxSize)
-                drawRect(color = Color(0xFF334155), topLeft = topLeft, size = boxSize, style = Stroke(width = 1.6f))
+                drawCadFurnitureSymbol(
+                    item = item,
+                    roomOffsetX = room.offsetX,
+                    roomOffsetY = room.offsetY,
+                    scale = scale,
+                    worldToPx = ::worldToPx,
+                    fill = furnitureFill,
+                    stroke = furnitureStroke,
+                    accent = accent
+                )
             }
 
-            // Crisp Charcoal Architectural Walls
+            // Crisp Thick Architectural Walls
             for (i in wc.indices) {
                 val pA = worldToPx(wc[i])
                 val pB = worldToPx(wc[(i + 1) % wc.size])
                 val wallHighlight = isHighlighted && i == highlightedWallIndex
                 drawLine(
-                    color = if (wallHighlight) SpatialColors.SpatialBlue else SpatialColors.InkPrimary,
+                    color = if (wallHighlight) palette.spatialBlue else palette.blueprintWall,
                     start = pA,
                     end = pB,
-                    strokeWidth = if (wallHighlight) 11f else 8f,
+                    strokeWidth = if (wallHighlight) 11.5f else 8.5f,
                     cap = StrokeCap.Round
                 )
             }
 
-            // Openings: Warm Oak Doors with Quarter-Circle Swing Arc, Sky Blue Windows
+            // Openings: Warm Oak Doors with Swing Arcs, Sky Blue Windows, Sage Archways
             for (op in room.openings) {
                 if (op.wallIndex !in wc.indices) continue
                 val a = wc[op.wallIndex]
@@ -531,43 +595,43 @@ private fun ArchitecturalPaperCanvas(
 
                 when (op.type) {
                     OpeningType.DOOR -> {
-                        drawLine(Color(0xFF06070A), oStart, oEnd, strokeWidth = 9.5f)
+                        drawLine(palette.blueprintPaper, oStart, oEnd, strokeWidth = 10f)
                         val r = (oEnd - oStart).getDistance()
                         val wallAngleDeg = (atan2((oEnd.y - oStart.y).toDouble(), (oEnd.x - oStart.x).toDouble()) * 180.0 / PI).toFloat()
                         val perpRad = (wallAngleDeg + 90f) * PI / 180.0
                         val leafEnd = Offset(oStart.x + r * cos(perpRad).toFloat(), oStart.y + r * sin(perpRad).toFloat())
-                        drawLine(SpatialColors.WarmOak, oStart, leafEnd, strokeWidth = 3.5f, cap = StrokeCap.Round)
+                        drawLine(palette.warmOak, oStart, leafEnd, strokeWidth = 3.5f, cap = StrokeCap.Round)
                         drawArc(
-                            color = SpatialColors.WarmOak.copy(alpha = 0.65f),
+                            color = palette.warmOak.copy(alpha = 0.65f),
                             startAngle = wallAngleDeg,
                             sweepAngle = 90f,
                             useCenter = false,
                             topLeft = Offset(oStart.x - r, oStart.y - r),
                             size = Size(r * 2f, r * 2f),
-                            style = Stroke(width = 2.2f)
+                            style = Stroke(width = 2.1f)
                         )
                     }
                     OpeningType.WINDOW -> {
-                        drawLine(Color(0xFF06070A), oStart, oEnd, strokeWidth = 10f)
-                        drawLine(SpatialColors.SpatialBlueSoft, oStart, oEnd, strokeWidth = 7.5f, cap = StrokeCap.Butt)
-                        drawLine(Color(0xFF06070A), oStart, oEnd, strokeWidth = 2.5f)
+                        drawLine(palette.blueprintPaper, oStart, oEnd, strokeWidth = 10.5f)
+                        drawLine(palette.spatialBlueSoft, oStart, oEnd, strokeWidth = 7.5f, cap = StrokeCap.Butt)
+                        drawLine(palette.blueprintPaper, oStart, oEnd, strokeWidth = 2.5f)
                     }
                     OpeningType.ARCHWAY -> {
-                        drawLine(Color(0xFF06070A), oStart, oEnd, strokeWidth = 9.5f)
-                        drawLine(SpatialColors.SageGreen, oStart, oEnd, strokeWidth = 2.8f)
+                        drawLine(palette.blueprintPaper, oStart, oEnd, strokeWidth = 10f)
+                        drawLine(palette.sageGreen, oStart, oEnd, strokeWidth = 2.8f)
                     }
                 }
             }
 
-            // Corner Vertex Nodes
+            // Corner Vertex Dots
             for (pt in wc) {
                 val p = worldToPx(pt)
-                drawCircle(color = Color(0xFF06070A), radius = 5.5f, center = p)
-                drawCircle(color = SpatialColors.SpatialBlue, radius = 3.2f, center = p)
+                drawCircle(color = palette.blueprintPaper, radius = 5.5f, center = p)
+                drawCircle(color = palette.blueprintWall, radius = 3.2f, center = p)
             }
         }
 
-        // PASS 2: Draw all labels & dimension pills cleanly ON TOP of all walls/openings
+        // PASS 2: Dimension Pills, Room Titles, and Dynamic Metric Scale Bar ON TOP
         val drawnDimCenters = mutableListOf<Offset>()
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
@@ -579,7 +643,6 @@ private fun ArchitecturalPaperCanvas(
                 val roomBounds = RoomGeometryEngine.computeBounds(wc)
                 val roomPxW = (roomBounds.width * scale).coerceAtLeast(60f)
 
-                // Dimension pills (in multi-room mode, prefer exterior perimeter walls to avoid interior clutter)
                 for (i in wc.indices) {
                     val wA = wc[i]
                     val wB = wc[(i + 1) % wc.size]
@@ -614,14 +677,14 @@ private fun ArchitecturalPaperCanvas(
                     native.drawText(label, mx, my + 8f, dimPaint)
                 }
 
-                // Auto-fit room title to stay crisply inside every room
+                // Auto-fit Room Title cleanly inside room footprint
                 val maxTitleW = (roomPxW * 0.78f).coerceAtLeast(70f)
-                roomTitlePaint.textSize = 28f
+                roomTitlePaint.textSize = 27f
                 val measured = roomTitlePaint.measureText(room.name)
                 if (measured > maxTitleW) {
-                    roomTitlePaint.textSize = (28f * (maxTitleW / measured)).coerceIn(16f, 28f)
+                    roomTitlePaint.textSize = (27f * (maxTitleW / measured)).coerceIn(16f, 27f)
                 }
-                roomAreaPaint.textSize = (roomTitlePaint.textSize * 0.86f).coerceIn(15f, 24f)
+                roomAreaPaint.textSize = (roomTitlePaint.textSize * 0.86f).coerceIn(15f, 23f)
 
                 native.drawText(room.name, centroid.x, centroid.y - 4f, roomTitlePaint)
                 roomAreaPaint.color = (room.category.accentColorHex or 0xFF000000).toInt()
@@ -632,6 +695,140 @@ private fun ArchitecturalPaperCanvas(
                     roomAreaPaint
                 )
             }
+
+            // Dynamic Live Architectural Scale Bar (bottom-left)
+            val barMeters = if (scale > 130f) 1f else 2f
+            val barPx = (barMeters * scale).coerceIn(64f, 190f)
+            val bx = 28f
+            val by = size.height - 26f
+            native.drawText(
+                if (unitSystem == UnitSystem.METRIC) "Scala ${barMeters.toInt()} m" else "Scale ${(barMeters * 3.28f).toInt()} ft",
+                bx,
+                by - 12f,
+                scaleLabelPaint
+            )
+            // Alternating dark/light architectural scale segments drawn directly on Compose scope below
+            drawLine(palette.inkPrimary, Offset(bx, by), Offset(bx + barPx, by), strokeWidth = 4f, cap = StrokeCap.Butt)
+            drawLine(palette.inkPrimary, Offset(bx, by - 6f), Offset(bx, by + 6f), strokeWidth = 2.5f)
+            drawLine(palette.inkPrimary, Offset(bx + barPx * 0.5f, by - 4f), Offset(bx + barPx * 0.5f, by + 4f), strokeWidth = 2f)
+            drawLine(palette.inkPrimary, Offset(bx + barPx, by - 6f), Offset(bx + barPx, by + 6f), strokeWidth = 2.5f)
+        }
+    }
+}
+
+private fun DrawScope.drawCadFurnitureSymbol(
+    item: FurnitureItem,
+    roomOffsetX: Float,
+    roomOffsetY: Float,
+    scale: Float,
+    worldToPx: (Point2D) -> Offset,
+    fill: Color,
+    stroke: Color,
+    accent: Color
+) {
+    val cx = item.centerX + roomOffsetX
+    val cy = item.centerY + roomOffsetY
+    val hw = item.widthMeters * 0.5f
+    val hd = item.depthMeters * 0.5f
+    val tl = worldToPx(Point2D(cx - hw, cy - hd))
+    val wPx = item.widthMeters * scale
+    val hPx = item.depthMeters * scale
+    val sz = Size(wPx, hPx)
+    val cr = CornerRadius(6f, 6f)
+
+    // Base furniture silhouette
+    drawRoundRect(color = fill, topLeft = tl, size = sz, cornerRadius = cr)
+    drawRoundRect(color = stroke, topLeft = tl, size = sz, cornerRadius = cr, style = Stroke(width = 1.6f))
+
+    when (item.type) {
+        FurnitureType.SOFA -> {
+            // Backrest strip + armrests + 3 seat cushion dividers
+            val backH = hPx * 0.26f
+            val armW = wPx * 0.12f
+            drawLine(stroke, Offset(tl.x + armW, tl.y + backH), Offset(tl.x + wPx - armW, tl.y + backH), 1.5f)
+            drawLine(stroke, Offset(tl.x + armW, tl.y), Offset(tl.x + armW, tl.y + hPx), 1.5f)
+            drawLine(stroke, Offset(tl.x + wPx - armW, tl.y), Offset(tl.x + wPx - armW, tl.y + hPx), 1.5f)
+            val innerW = wPx - armW * 2
+            drawLine(stroke.copy(alpha = 0.6f), Offset(tl.x + armW + innerW / 3f, tl.y + backH), Offset(tl.x + armW + innerW / 3f, tl.y + hPx), 1.2f)
+            drawLine(stroke.copy(alpha = 0.6f), Offset(tl.x + armW + innerW * 2f / 3f, tl.y + backH), Offset(tl.x + armW + innerW * 2f / 3f, tl.y + hPx), 1.2f)
+        }
+
+        FurnitureType.BED -> {
+            // Headboard line + 2 rounded pillows + duvet fold line
+            val headH = hPx * 0.08f
+            drawLine(stroke, Offset(tl.x, tl.y + headH), Offset(tl.x + wPx, tl.y + headH), 2.4f)
+            val pW = wPx * 0.36f
+            val pH = hPx * 0.20f
+            val pY = tl.y + headH + hPx * 0.06f
+            drawRoundRect(accent.copy(alpha = 0.18f), Offset(tl.x + wPx * 0.09f, pY), Size(pW, pH), CornerRadius(5f, 5f))
+            drawRoundRect(stroke, Offset(tl.x + wPx * 0.09f, pY), Size(pW, pH), CornerRadius(5f, 5f), style = Stroke(1.3f))
+            drawRoundRect(accent.copy(alpha = 0.18f), Offset(tl.x + wPx * 0.55f, pY), Size(pW, pH), CornerRadius(5f, 5f))
+            drawRoundRect(stroke, Offset(tl.x + wPx * 0.55f, pY), Size(pW, pH), CornerRadius(5f, 5f), style = Stroke(1.3f))
+            drawLine(stroke.copy(alpha = 0.7f), Offset(tl.x, tl.y + hPx * 0.44f), Offset(tl.x + wPx, tl.y + hPx * 0.44f), 1.5f)
+        }
+
+        FurnitureType.TABLE -> {
+            // 4 architectural chairs tucked around tabletop
+            val cw = (wPx * 0.24f).coerceIn(10f, 24f)
+            val ch = 6f
+            drawRoundRect(stroke.copy(alpha = 0.55f), Offset(tl.x + wPx * 0.18f, tl.y - ch - 2f), Size(cw, ch), CornerRadius(3f, 3f), style = Stroke(1.4f))
+            drawRoundRect(stroke.copy(alpha = 0.55f), Offset(tl.x + wPx * 0.58f, tl.y - ch - 2f), Size(cw, ch), CornerRadius(3f, 3f), style = Stroke(1.4f))
+            drawRoundRect(stroke.copy(alpha = 0.55f), Offset(tl.x + wPx * 0.18f, tl.y + hPx + 2f), Size(cw, ch), CornerRadius(3f, 3f), style = Stroke(1.4f))
+            drawRoundRect(stroke.copy(alpha = 0.55f), Offset(tl.x + wPx * 0.58f, tl.y + hPx + 2f), Size(cw, ch), CornerRadius(3f, 3f), style = Stroke(1.4f))
+        }
+
+        FurnitureType.KITCHEN_COUNTER -> {
+            // Sink basin + 4 induction stove burner rings
+            val isVertical = hPx >= wPx
+            if (isVertical) {
+                val sinkTop = Offset(tl.x + wPx * 0.18f, tl.y + hPx * 0.12f)
+                drawRoundRect(accent.copy(alpha = 0.16f), sinkTop, Size(wPx * 0.64f, hPx * 0.22f), CornerRadius(4f, 4f))
+                drawRoundRect(stroke, sinkTop, Size(wPx * 0.64f, hPx * 0.22f), CornerRadius(4f, 4f), style = Stroke(1.3f))
+                val r = (wPx * 0.14f).coerceIn(4f, 9f)
+                val stoveCy = tl.y + hPx * 0.72f
+                drawCircle(stroke, r, Offset(tl.x + wPx * 0.34f, stoveCy - r * 1.4f), style = Stroke(1.3f))
+                drawCircle(stroke, r, Offset(tl.x + wPx * 0.66f, stoveCy - r * 1.4f), style = Stroke(1.3f))
+                drawCircle(stroke, r, Offset(tl.x + wPx * 0.34f, stoveCy + r * 1.4f), style = Stroke(1.3f))
+                drawCircle(stroke, r, Offset(tl.x + wPx * 0.66f, stoveCy + r * 1.4f), style = Stroke(1.3f))
+            } else {
+                val sinkTop = Offset(tl.x + wPx * 0.12f, tl.y + hPx * 0.18f)
+                drawRoundRect(stroke, sinkTop, Size(wPx * 0.24f, hPx * 0.64f), CornerRadius(4f, 4f), style = Stroke(1.3f))
+                val r = (hPx * 0.16f).coerceIn(4f, 9f)
+                drawCircle(stroke, r, Offset(tl.x + wPx * 0.74f, tl.y + hPx * 0.36f), style = Stroke(1.3f))
+                drawCircle(stroke, r, Offset(tl.x + wPx * 0.74f, tl.y + hPx * 0.66f), style = Stroke(1.3f))
+            }
+        }
+
+        FurnitureType.DESK -> {
+            // Slim display bar + ergonomic swivel chair circle
+            drawLine(accent, Offset(tl.x + wPx * 0.26f, tl.y + hPx * 0.22f), Offset(tl.x + wPx * 0.74f, tl.y + hPx * 0.22f), 2.8f, cap = StrokeCap.Round)
+            val chairR = (wPx * 0.14f).coerceIn(7f, 16f)
+            drawCircle(stroke.copy(alpha = 0.65f), chairR, Offset(tl.x + wPx * 0.5f, tl.y + hPx + chairR * 0.7f), style = Stroke(1.4f))
+        }
+
+        FurnitureType.BATHTUB -> {
+            // Rounded inner oval tub rim + drain dot
+            val pad = (minOf(wPx, hPx) * 0.14f).coerceAtLeast(4f)
+            drawRoundRect(
+                color = accent.copy(alpha = 0.16f),
+                topLeft = Offset(tl.x + pad, tl.y + pad),
+                size = Size((wPx - pad * 2).coerceAtLeast(4f), (hPx - pad * 2).coerceAtLeast(4f)),
+                cornerRadius = CornerRadius(14f, 14f)
+            )
+            drawRoundRect(
+                color = stroke,
+                topLeft = Offset(tl.x + pad, tl.y + pad),
+                size = Size((wPx - pad * 2).coerceAtLeast(4f), (hPx - pad * 2).coerceAtLeast(4f)),
+                cornerRadius = CornerRadius(14f, 14f),
+                style = Stroke(1.4f)
+            )
+            drawCircle(stroke, 3f, Offset(tl.x + wPx * 0.24f, tl.y + hPx * 0.5f))
+        }
+
+        FurnitureType.WARDROBE -> {
+            // Architectural closet diagonal cross-hatch
+            drawLine(stroke.copy(alpha = 0.5f), tl, Offset(tl.x + wPx, tl.y + hPx), 1.2f)
+            drawLine(stroke.copy(alpha = 0.5f), Offset(tl.x + wPx, tl.y), Offset(tl.x, tl.y + hPx), 1.2f)
         }
     }
 }

@@ -74,6 +74,7 @@ data class RoomScanUiState(
     val showCeiling3D: Boolean = false,
     val showFurniture3D: Boolean = true,
     val autoOrbit3D: Boolean = false,
+    val isDarkTheme: Boolean = false,
     val unitSystem: UnitSystem = UnitSystem.METRIC,
     val capabilities: DeviceArCapabilities = DeviceArCapabilities(),
     val scan: ActiveScanState = ActiveScanState(),
@@ -196,6 +197,16 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             val next = if (it.unitSystem == UnitSystem.METRIC) UnitSystem.IMPERIAL else UnitSystem.METRIC
             it.copy(unitSystem = next)
+        }
+    }
+
+    fun toggleDarkTheme() {
+        _uiState.update {
+            val next = !it.isDarkTheme
+            it.copy(
+                isDarkTheme = next,
+                statusBanner = if (next) "Tema Scuro GROMA" else "Tema Porcellana Chiara"
+            )
         }
     }
 

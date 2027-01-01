@@ -109,6 +109,7 @@ fun ArScannerScreen(
     onRunAutoScan: () -> Unit,
     onSaveRoom: () -> Unit
 ) {
+    val palette = SpatialColors.current
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scan = state.scan
@@ -125,7 +126,6 @@ fun ArScannerScreen(
         if (granted) onSetBackgroundMode(ScannerBackgroundMode.LIVE_CAMERA)
     }
 
-    // Silky Apple-style spring inertia for virtual camera pan/tilt
     val smoothYaw by animateFloatAsState(
         targetValue = scan.cameraYawDeg,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow),
@@ -136,15 +136,12 @@ fun ArScannerScreen(
         animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow),
         label = "smooth_pitch"
     )
-
-    // Smoothly extruding 3D walls height factor (0 -> 1 as corners are scanned, RoomPlan style!)
     val wallExtrude by animateFloatAsState(
         targetValue = if (scan.corners.size >= 2) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessVeryLow),
         label = "wall_extrude"
     )
 
-    // Organic breathing spatial wave & gentle reticle respiration
     val infinite = rememberInfiniteTransition(label = "spatial_breath")
     val breath by infinite.animateFloat(
         initialValue = 0f,
@@ -165,7 +162,6 @@ fun ArScannerScreen(
         label = "radar"
     )
 
-    // Subtle haptic feedback when corner snaps or closes
     LaunchedEffect(scan.currentSnap.snappedToClose) {
         if (scan.currentSnap.snappedToClose) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -183,7 +179,6 @@ fun ArScannerScreen(
                 }
             }
     ) {
-        // 1. Live CameraX OR Refined Apple RoomPlan 3D Spatial Canvas
         if (scan.backgroundMode == ScannerBackgroundMode.LIVE_CAMERA && hasCameraPermission) {
             CameraXLivePreview(modifier = Modifier.fillMaxSize())
             RoomPlanSpatialCanvas(
@@ -207,7 +202,6 @@ fun ArScannerScreen(
             )
         }
 
-        // 2. Breathing Apple Measure Reticle
         AppleMeasureReticle(
             scan = scan,
             unitSystem = state.unitSystem,
@@ -215,7 +209,7 @@ fun ArScannerScreen(
             modifier = Modifier.align(Alignment.Center).padding(bottom = 44.dp)
         )
 
-        // 3. Top Frosted Glass HUD Bar + PiP 2D RoomPlan Minimap
+        // Top Frosted Glass HUD Bar + PiP Minimap
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -225,7 +219,6 @@ fun ArScannerScreen(
             verticalAlignment = Alignment.Top
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Tracking Capsule
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = SpatialColors.GlassDark,
@@ -250,7 +243,6 @@ fun ArScannerScreen(
                     }
                 }
 
-                // Sliding Liquid Glass Segmented Switch (Spazio 3D vs Camera)
                 SpatialSegmentedControl(
                     options = listOf("Spazio 3D", "Camera"),
                     selectedIndex = if (scan.backgroundMode == ScannerBackgroundMode.VIRTUAL_LIDAR) 0 else 1,
@@ -263,20 +255,19 @@ fun ArScannerScreen(
                             permissionLauncher.launch(Manifest.permission.CAMERA)
                         }
                     },
-                    darkGlass = true,
+                    forceDarkGlass = true,
                     modifier = Modifier.width(172.dp)
                 )
 
-                // Subtle Magnetic Snap Pill
                 val snapBg by animateColorAsState(
-                    targetValue = if (scan.snap90Enabled) SpatialColors.SpatialBlue else SpatialColors.GlassDark,
+                    targetValue = if (scan.snap90Enabled) Color.White.copy(alpha = 0.90f) else SpatialColors.GlassDark,
                     label = "snap_bg"
                 )
                 Surface(
                     modifier = Modifier.springBounce(onClick = onToggleSnap90),
                     shape = RoundedCornerShape(999.dp),
                     color = snapBg,
-                    border = BorderStroke(0.8.dp, if (scan.snap90Enabled) SpatialColors.SpatialBlue else Color.White.copy(alpha = 0.18f))
+                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -285,27 +276,28 @@ fun ArScannerScreen(
                         Icon(
                             Icons.Outlined.GridOn,
                             contentDescription = null,
-                            tint = if (scan.snap90Enabled) SpatialColors.OnPrimaryAccent else Color.White.copy(alpha = 0.75f),
+                            tint = if (scan.snap90Enabled) Color(0xFF0071E3) else Color.White.copy(alpha = 0.75f),
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
                             text = if (scan.snap90Enabled) "Snap 90° Attivo" else "Snap Libero",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (scan.snap90Enabled) SpatialColors.OnPrimaryAccent else Color.White
+                            color = if (scan.snap90Enabled) Color(0xFF1D1D1F) else Color.White
                         )
                     }
                 }
             }
 
-            // Frosted White-Glass RoomPlan Minimap
-            AppleLiveMinimap(
-                scan = scan,
-                unitSystem = state.unitSystem
-            )
+            AppleLiveMinimap(scan = scan, unitSystem = state.unitSystem)
         }
 
-        // 4. Floating Frosted Glass Scanner Dock (clears bottom floating nav bar cleanly!)
+        // Floating Frosted Glass Scanner Dock (adapts cleanly to Light or Midnight Glass!)
+        val dockBg = if (palette.isDark) Color(0xEA1C1E24) else SpatialColors.GlassWhite
+        val dockInk = if (palette.isDark) palette.inkPrimary else Color(0xFF1D1D1F)
+        val dockSec = if (palette.isDark) palette.inkSecondary else Color(0xFF6E6E73)
+        val dockBorder = if (palette.isDark) Color.White.copy(alpha = 0.14f) else Color.White
+
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -313,8 +305,8 @@ fun ArScannerScreen(
                 .padding(start = 16.dp, end = 16.dp, bottom = 100.dp)
                 .shadow(20.dp, RoundedCornerShape(28.dp), ambientColor = Color(0x44000000), spotColor = Color(0x44000000)),
             shape = RoundedCornerShape(28.dp),
-            color = SpatialColors.GlassWhite,
-            border = BorderStroke(1.dp, SpatialColors.Hairline)
+            color = dockBg,
+            border = BorderStroke(1.dp, dockBorder)
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -330,14 +322,14 @@ fun ArScannerScreen(
                         Text(
                             text = "Scansione spaziale 360° in corso...",
                             style = MaterialTheme.typography.labelMedium,
-                            color = SpatialColors.SpatialBlue
+                            color = palette.spatialBlue
                         )
                         Spacer(Modifier.height(6.dp))
                         LinearProgressIndicator(
                             progress = { smoothProg },
                             modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
-                            color = SpatialColors.SpatialBlue,
-                            trackColor = SpatialColors.SurfaceSoft
+                            color = palette.spatialBlue,
+                            trackColor = palette.surfaceSoft
                         )
                     }
                 } else {
@@ -348,7 +340,7 @@ fun ArScannerScreen(
                         Text(
                             text = "H ${RoomGeometryEngine.formatLength(scan.ceilingHeightMeters, state.unitSystem)}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = SpatialColors.InkPrimary
+                            color = dockInk
                         )
                         Slider(
                             value = scan.ceilingHeightMeters,
@@ -356,26 +348,25 @@ fun ArScannerScreen(
                             valueRange = 2.20f..4.00f,
                             modifier = Modifier.weight(1f).padding(horizontal = 10.dp).height(24.dp),
                             colors = SliderDefaults.colors(
-                                thumbColor = SpatialColors.SpatialBlue,
-                                activeTrackColor = SpatialColors.SpatialBlue,
-                                inactiveTrackColor = SpatialColors.Hairline
+                                thumbColor = palette.spatialBlue,
+                                activeTrackColor = palette.spatialBlue,
+                                inactiveTrackColor = palette.hairline
                             )
                         )
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = SpatialColors.SurfaceTinted
+                            color = palette.surfaceTinted
                         ) {
                             Text(
                                 text = "${scan.corners.size} angoli",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SpatialColors.SpatialBlue,
+                                color = palette.spatialBlue,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                             )
                         }
                     }
                 }
 
-                // Refined Quick Action Pills
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -383,30 +374,29 @@ fun ArScannerScreen(
                     ScannerPillButton(
                         icon = Icons.Outlined.AutoAwesome,
                         label = "Auto-Scan 360°",
-                        tint = SpatialColors.SpatialBlue,
-                        bg = SpatialColors.SurfaceTinted,
+                        tint = palette.spatialBlue,
+                        bg = palette.surfaceTinted,
                         onClick = onRunAutoScan,
                         modifier = Modifier.weight(1.35f)
                     )
                     ScannerPillButton(
                         icon = Icons.Outlined.DoorFront,
                         label = "Porta",
-                        tint = SpatialColors.WarmOak,
-                        bg = Color(0x22F59E0B),
+                        tint = palette.warmOak,
+                        bg = palette.warmOak.copy(alpha = if (palette.isDark) 0.18f else 0.13f),
                         onClick = { onAddOpening(OpeningType.DOOR) },
                         modifier = Modifier.weight(1f)
                     )
                     ScannerPillButton(
                         icon = Icons.Outlined.Window,
                         label = "Finestra",
-                        tint = SpatialColors.SpatialBlueSoft,
-                        bg = Color(0x2238BDF8),
+                        tint = palette.spatialBlueSoft,
+                        bg = palette.spatialBlueSoft.copy(alpha = if (palette.isDark) 0.18f else 0.13f),
                         onClick = { onAddOpening(OpeningType.WINDOW) },
                         modifier = Modifier.weight(1f)
                     )
                 }
 
-                // Tactile Shutter Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -416,7 +406,7 @@ fun ArScannerScreen(
                         Icon(
                             Icons.AutoMirrored.Outlined.Undo,
                             contentDescription = "Annulla",
-                            tint = if (scan.corners.isNotEmpty()) SpatialColors.InkPrimary else SpatialColors.InkTertiary
+                            tint = if (scan.corners.isNotEmpty()) dockInk else dockSec.copy(alpha = 0.45f)
                         )
                     }
 
@@ -426,22 +416,22 @@ fun ArScannerScreen(
                                 Surface(
                                     modifier = Modifier.springBounce(onClick = onPlaceCorner),
                                     shape = RoundedCornerShape(999.dp),
-                                    color = SpatialColors.SurfaceSoft
+                                    color = palette.surfaceSoft
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Outlined.Add, contentDescription = null, tint = SpatialColors.InkPrimary, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Outlined.Add, contentDescription = null, tint = dockInk, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Angolo", style = MaterialTheme.typography.labelMedium, color = SpatialColors.InkPrimary)
+                                        Text("Angolo", style = MaterialTheme.typography.labelMedium, color = dockInk)
                                     }
                                 }
                             }
                             Surface(
                                 modifier = Modifier.springBounce(onClick = onSaveRoom),
                                 shape = RoundedCornerShape(999.dp),
-                                color = SpatialColors.SageGreen,
+                                color = palette.sageGreen,
                                 shadowElevation = 4.dp
                             ) {
                                 Row(
@@ -458,19 +448,19 @@ fun ArScannerScreen(
                         Surface(
                             modifier = Modifier.springBounce(pressedScale = 0.94f, onClick = onPlaceCorner),
                             shape = RoundedCornerShape(999.dp),
-                            color = SpatialColors.SpatialBlue,
+                            color = palette.spatialBlue,
                             shadowElevation = 6.dp
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Outlined.Add, contentDescription = null, tint = SpatialColors.OnPrimaryAccent, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Outlined.Add, contentDescription = null, tint = palette.onPrimaryAccent, modifier = Modifier.size(19.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = if (scan.corners.isEmpty()) "Fissa 1° Angolo" else "Aggiungi Angolo (${scan.corners.size + 1})",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = SpatialColors.OnPrimaryAccent,
+                                    color = palette.onPrimaryAccent,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -478,7 +468,7 @@ fun ArScannerScreen(
                     }
 
                     IconButton(onClick = onReset) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Reset", tint = SpatialColors.InkSecondary)
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Reset", tint = dockSec)
                     }
                 }
             }
@@ -520,11 +510,6 @@ private fun CameraXLivePreview(modifier: Modifier = Modifier) {
     AndroidView(factory = { previewView }, modifier = modifier)
 }
 
-/**
- * Apple RoomPlan-inspired spatial viewfinder:
- * Smooth soft studio gradient, luminous white-blue spatial floor mesh, pulsing sonar ring,
- * and live extruding translucent architectural walls as corners are detected!
- */
 @Composable
 private fun RoomPlanSpatialCanvas(
     scan: ActiveScanState,
@@ -544,16 +529,11 @@ private fun RoomPlanSpatialCanvas(
         if (drawStudioBackdrop) {
             drawRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(
-                        SpatialColors.ScannerBgTop,
-                        SpatialColors.ScannerBgMid,
-                        SpatialColors.ScannerBgBot
-                    ),
+                    colors = listOf(SpatialColors.ScannerBgTop, SpatialColors.ScannerBgMid, SpatialColors.ScannerBgBot),
                     startY = 0f,
                     endY = h
                 )
             )
-            // Soft architectural studio glow near horizon
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(Color(0x2860A5FA), Color.Transparent),
@@ -564,30 +544,18 @@ private fun RoomPlanSpatialCanvas(
                 center = Offset(vpX, horizonY + h * 0.06f)
             )
 
-            // Refined soft-white perspective floor grid (minimal, never loud neon)
             val yawShift = ((smoothYaw % 25f) / 25f)
             for (i in 1..11) {
                 val t = i / 11f
                 val y = horizonY + (h - horizonY) * (t * t)
-                drawLine(
-                    color = Color.White.copy(alpha = (0.04f + t * 0.11f)),
-                    start = Offset(0f, y),
-                    end = Offset(w, y),
-                    strokeWidth = 1f
-                )
+                drawLine(Color.White.copy(alpha = (0.04f + t * 0.11f)), Offset(0f, y), Offset(w, y), 1f)
             }
             for (i in -6..6) {
                 val bottomX = vpX + (i + yawShift) * (w * 0.16f)
-                drawLine(
-                    color = Color.White.copy(alpha = 0.09f),
-                    start = Offset(vpX, horizonY),
-                    end = Offset(bottomX, h),
-                    strokeWidth = 1f
-                )
+                drawLine(Color.White.copy(alpha = 0.09f), Offset(vpX, horizonY), Offset(bottomX, h), 1f)
             }
         }
 
-        // Expanding Apple Spatial Sonar Ring centered around the aiming plane
         val sonarRadius = w * (0.08f + radarPhase * 0.42f)
         val sonarAlpha = (1f - radarPhase) * 0.30f
         drawCircle(
@@ -597,7 +565,6 @@ private fun RoomPlanSpatialCanvas(
             style = Stroke(width = 2.2f)
         )
 
-        // Live RoomPlan Translucent Extruded Walls Preview in 3D Perspective!
         if (scan.corners.size >= 2 && wallExtrude > 0.01f) {
             val yawRad = smoothYaw * PI / 180.0
             val cosY = cos(yawRad).toFloat()
@@ -614,9 +581,7 @@ private fun RoomPlanSpatialCanvas(
                 val z1 = rx * sinY + rz * cosY + 6.4f
                 if (z1 < 0.6f) return null
                 val f = w * 0.72f
-                val sy = (h * 0.46f) - ((py - 1.15f) / z1) * f
-                val sx = (w * 0.5f) + (x1 / z1) * f
-                return Offset(sx, sy)
+                return Offset((w * 0.5f) + (x1 / z1) * f, (h * 0.46f) - ((py - 1.15f) / z1) * f)
             }
 
             val segCount = if (scan.isClosed) scan.corners.size else scan.corners.size - 1
@@ -629,18 +594,10 @@ private fun RoomPlanSpatialCanvas(
                 val t0 = project3D(a.x, wallH, a.y) ?: continue
 
                 val wallPath = Path().apply {
-                    moveTo(b0.x, b0.y)
-                    lineTo(b1.x, b1.y)
-                    lineTo(t1.x, t1.y)
-                    lineTo(t0.x, t0.y)
-                    close()
+                    moveTo(b0.x, b0.y); lineTo(b1.x, b1.y); lineTo(t1.x, t1.y); lineTo(t0.x, t0.y); close()
                 }
-                drawPath(wallPath, color = Color.White.copy(alpha = 0.14f))
-                drawPath(
-                    wallPath,
-                    color = Color.White.copy(alpha = 0.78f),
-                    style = Stroke(width = 2.6f, join = StrokeJoin.Round)
-                )
+                drawPath(wallPath, color = Color.White.copy(alpha = 0.15f))
+                drawPath(wallPath, color = Color.White.copy(alpha = 0.80f), style = Stroke(width = 2.6f, join = StrokeJoin.Round))
             }
         }
     }
@@ -665,42 +622,22 @@ private fun AppleMeasureReticle(
     )
     val pulseScale = snapScale * (0.97f + breath * 0.06f)
 
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
                 .size(68.dp)
-                .graphicsLayer {
-                    scaleX = pulseScale
-                    scaleY = pulseScale
-                },
+                .graphicsLayer { scaleX = pulseScale; scaleY = pulseScale },
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val outerR = size.minDimension * 0.44f
-                drawCircle(
-                    color = accent.copy(alpha = 0.22f),
-                    radius = outerR
-                )
-                drawCircle(
-                    color = accent.copy(alpha = 0.92f),
-                    radius = outerR,
-                    style = Stroke(width = 2.6f)
-                )
-                drawCircle(
-                    color = accent,
-                    radius = 5.5f
-                )
+                drawCircle(color = accent.copy(alpha = 0.22f), radius = outerR)
+                drawCircle(color = accent.copy(alpha = 0.92f), radius = outerR, style = Stroke(width = 2.6f))
+                drawCircle(color = accent, radius = 5.5f)
             }
         }
         Spacer(Modifier.height(8.dp))
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = Color(0xEAFFFFFF),
-            shadowElevation = 6.dp
-        ) {
+        Surface(shape = RoundedCornerShape(999.dp), color = Color(0xECFFFFFF), shadowElevation = 6.dp) {
             val snapTag = when {
                 scan.currentSnap.snappedToClose -> " · Chiudi"
                 scan.currentSnap.snappedAngleDeg != null -> " · ${scan.currentSnap.snappedAngleDeg}°"
@@ -709,7 +646,7 @@ private fun AppleMeasureReticle(
             Text(
                 text = "${RoomGeometryEngine.formatLength(scan.currentHit.distanceMeters, unitSystem)}$snapTag",
                 style = MaterialTheme.typography.labelMedium,
-                color = if (scan.currentSnap.snappedToClose) SpatialColors.SageGreen else SpatialColors.InkPrimary,
+                color = if (scan.currentSnap.snappedToClose) Color(0xFF1E8E3E) else Color(0xFF1D1D1F),
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
             )
         }
@@ -717,19 +654,19 @@ private fun AppleMeasureReticle(
 }
 
 @Composable
-private fun AppleLiveMinimap(
-    scan: ActiveScanState,
-    unitSystem: UnitSystem
-) {
+private fun AppleLiveMinimap(scan: ActiveScanState, unitSystem: UnitSystem) {
+    val palette = SpatialColors.current
     val liveArea = remember(scan.corners) { RoomGeometryEngine.polygonArea(scan.corners) }
+    val bg = if (palette.isDark) Color(0xEA1C1E24) else SpatialColors.GlassWhite
+    val lineCol = if (palette.isDark) Color(0xFFF2F2F7) else Color(0xFF1D1D1F)
 
     Surface(
         modifier = Modifier
             .size(width = 122.dp, height = 128.dp)
             .shadow(10.dp, RoundedCornerShape(20.dp)),
         shape = RoundedCornerShape(20.dp),
-        color = SpatialColors.GlassWhite,
-        border = BorderStroke(1.dp, SpatialColors.Hairline)
+        color = bg,
+        border = BorderStroke(1.dp, if (palette.isDark) Color.White.copy(alpha = 0.14f) else Color.White)
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(
@@ -737,11 +674,11 @@ private fun AppleLiveMinimap(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Pianta", style = MaterialTheme.typography.labelSmall, color = SpatialColors.InkSecondary)
+                Text("Pianta", style = MaterialTheme.typography.labelSmall, color = palette.inkSecondary)
                 Text(
                     text = if (scan.corners.size >= 3) RoomGeometryEngine.formatArea(liveArea, unitSystem) else "—",
                     style = MaterialTheme.typography.labelSmall,
-                    color = SpatialColors.SpatialBlue,
+                    color = palette.spatialBlue,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -767,14 +704,14 @@ private fun AppleLiveMinimap(
                     }
                     if (scan.isClosed) {
                         path.close()
-                        drawPath(path, color = SpatialColors.SpatialBlue.copy(alpha = 0.14f))
+                        drawPath(path, color = palette.spatialBlue.copy(alpha = 0.16f))
                     }
-                    drawPath(path, color = SpatialColors.InkPrimary, style = Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    drawPath(path, color = lineCol, style = Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
 
                 if (!scan.isClosed && scan.corners.isNotEmpty()) {
                     drawLine(
-                        color = SpatialColors.SpatialBlue,
+                        color = palette.spatialBlue,
                         start = toPx(scan.corners.last()),
                         end = toPx(scan.currentSnap.point),
                         strokeWidth = 2.2f,
@@ -783,18 +720,10 @@ private fun AppleLiveMinimap(
                 }
 
                 scan.corners.forEachIndexed { i, p ->
-                    drawCircle(
-                        color = if (i == 0) SpatialColors.SageGreen else SpatialColors.SpatialBlue,
-                        radius = 4f,
-                        center = toPx(p)
-                    )
+                    drawCircle(color = if (i == 0) palette.sageGreen else palette.spatialBlue, radius = 4f, center = toPx(p))
                 }
                 if (!scan.isClosed) {
-                    drawCircle(
-                        color = SpatialColors.SpatialBlue.copy(alpha = 0.65f),
-                        radius = 3.5f,
-                        center = toPx(scan.currentSnap.point)
-                    )
+                    drawCircle(color = palette.spatialBlue.copy(alpha = 0.65f), radius = 3.5f, center = toPx(scan.currentSnap.point))
                 }
             }
         }
@@ -810,11 +739,7 @@ private fun ScannerPillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier.springBounce(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        color = bg
-    ) {
+    Surface(modifier = modifier.springBounce(onClick = onClick), shape = RoundedCornerShape(14.dp), color = bg) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,

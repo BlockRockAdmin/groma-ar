@@ -54,14 +54,31 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
         )
         setContent {
-            RoomScanProTheme {
+            val viewModel: RoomScanViewModel = viewModel()
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+            RoomScanProTheme(darkTheme = state.isDarkTheme) {
                 RoomScanApp(
-                    onSystemBarDarkModeChanged = {
-                        val style = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    viewModel = viewModel,
+                    onSystemBarDarkModeChanged = { dark ->
+                        val style = if (dark) {
+                            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.light(
+                                android.graphics.Color.TRANSPARENT,
+                                android.graphics.Color.TRANSPARENT
+                            )
+                        }
                         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
                     }
                 )
@@ -72,14 +89,16 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun RoomScanApp(
-    onSystemBarDarkModeChanged: (Boolean) -> Unit,
-    viewModel: RoomScanViewModel = viewModel()
+    viewModel: RoomScanViewModel,
+    onSystemBarDarkModeChanged: (Boolean) -> Unit
 ) {
+    val palette = SpatialColors.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val isDarkScanner = state.selectedTab == AppTab.SCANNER
+    val useDarkSystemBars = isDarkScanner || state.isDarkTheme
 
-    LaunchedEffect(isDarkScanner) {
-        onSystemBarDarkModeChanged(isDarkScanner)
+    LaunchedEffect(useDarkSystemBars) {
+        onSystemBarDarkModeChanged(useDarkSystemBars)
     }
 
     LaunchedEffect(state.statusBanner) {
@@ -92,10 +111,9 @@ private fun RoomScanApp(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (isDarkScanner) SpatialColors.ScannerBgBot else SpatialColors.CanvasBg)
+            .background(if (isDarkScanner) SpatialColors.ScannerBgBot else palette.canvasBg)
             .statusBarsPadding()
     ) {
-        // Silky Apple-style directional spring transitions between tabs
         AnimatedContent(
             targetState = state.selectedTab,
             transitionSpec = {
@@ -131,6 +149,7 @@ private fun RoomScanApp(
                     onRestoreDemo = viewModel::restoreDemoRooms,
                     onStartScan = { viewModel.selectTab(AppTab.SCANNER) },
                     onToggleUnits = viewModel::toggleUnitSystem,
+                    onToggleDarkTheme = viewModel::toggleDarkTheme,
                     onOpenExport = { viewModel.setExportSheetVisible(true) },
                     onOpenWholeHouse2D = {
                         viewModel.setShowWholeHouseIn2D(true)
@@ -177,15 +196,14 @@ private fun RoomScanApp(
             }
         }
 
-        // GROMA Floating Obsidian Glass Navigation Bar
         FloatingGlassNavigationBar(
             selectedTab = state.selectedTab,
             onSelectTab = viewModel::selectTab,
-            darkGlass = true,
+            forceDarkGlass = isDarkScanner,
             modifier = Modifier.align(Alignment.BottomCenter)
         )
 
-        // Dynamic Island-inspired Floating Spring Toast Banner
+        // Dynamic Island-style Floating Spring Banner
         AnimatedVisibility(
             visible = state.statusBanner != null,
             enter = fadeIn(tween(220)) + slideInVertically(
@@ -200,13 +218,13 @@ private fun RoomScanApp(
             Surface(
                 modifier = Modifier.shadow(12.dp, RoundedCornerShape(999.dp)),
                 shape = RoundedCornerShape(999.dp),
-                color = SpatialColors.SurfaceSoft,
-                border = BorderStroke(0.8.dp, SpatialColors.SpatialBlue.copy(alpha = 0.45f))
+                color = if (palette.isDark) Color(0xFFF2F2F7) else Color(0xFF1D1D1F),
+                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.14f))
             ) {
                 Text(
                     text = state.statusBanner.orEmpty(),
                     style = MaterialTheme.typography.labelMedium,
-                    color = SpatialColors.InkPrimary,
+                    color = if (palette.isDark) Color(0xFF111216) else Color.White,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
             }

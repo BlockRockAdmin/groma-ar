@@ -23,10 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.HomeWork
 import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Sensors
 import androidx.compose.material.icons.outlined.ViewInAr
@@ -80,21 +81,23 @@ fun ProjectsScreen(
     onRestoreDemo: () -> Unit,
     onStartScan: () -> Unit,
     onToggleUnits: () -> Unit,
+    onToggleDarkTheme: () -> Unit,
     onOpenExport: () -> Unit,
     onOpenWholeHouse2D: () -> Unit,
     onOpenWholeHouse3D: () -> Unit
 ) {
+    val palette = SpatialColors.current
     val activeProject = state.activeProject
     var showNewProjectDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(SpatialColors.CanvasBg),
+            .background(palette.canvasBg),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Apple-style Editorial Header
+        // Editorial Header with Sun/Moon Theme Switcher, Unit Pill, Export
         item {
             StaggeredSpringEntrance(index = 0) {
                 Row(
@@ -103,64 +106,69 @@ fun ProjectsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Groma",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = palette.inkPrimary
+                        )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .size(9.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(SpatialColors.SpatialBlue)
-                            )
-                            Spacer(Modifier.width(9.dp))
-                            Text(
-                                text = "GROMA",
-                                style = MaterialTheme.typography.displaySmall,
-                                color = SpatialColors.InkPrimary
-                            )
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(SpatialColors.SageGreen)
+                                    .background(palette.sageGreen)
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = state.capabilities.activePipelineLabel,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = SpatialColors.InkSecondary
+                                color = palette.inkSecondary
                             )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        // Light Porcelain <-> Apple Midnight Glass Toggle
+                        Surface(
+                            modifier = Modifier.springBounce(onClick = onToggleDarkTheme),
+                            shape = CircleShape,
+                            color = palette.surfacePure,
+                            shadowElevation = 2.dp,
+                            border = BorderStroke(0.6.dp, palette.hairline)
+                        ) {
+                            Icon(
+                                imageVector = if (state.isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                                contentDescription = "Cambia Tema",
+                                tint = if (state.isDarkTheme) Color(0xFFFBBF24) else palette.inkPrimary,
+                                modifier = Modifier.padding(9.dp).size(18.dp)
+                            )
+                        }
                         Surface(
                             modifier = Modifier.springBounce(onClick = onToggleUnits),
                             shape = RoundedCornerShape(999.dp),
-                            color = SpatialColors.SurfacePure,
+                            color = palette.surfacePure,
                             shadowElevation = 2.dp,
-                            border = BorderStroke(0.6.dp, SpatialColors.Hairline)
+                            border = BorderStroke(0.6.dp, palette.hairline)
                         ) {
                             Text(
                                 text = if (state.unitSystem == UnitSystem.METRIC) "m²" else "ft²",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = SpatialColors.InkPrimary,
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)
+                                color = palette.inkPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                             )
                         }
                         Surface(
                             modifier = Modifier.springBounce(onClick = onOpenExport),
                             shape = CircleShape,
-                            color = SpatialColors.SurfacePure,
+                            color = palette.surfacePure,
                             shadowElevation = 2.dp,
-                            border = BorderStroke(0.6.dp, SpatialColors.Hairline)
+                            border = BorderStroke(0.6.dp, palette.hairline)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.IosShare,
                                 contentDescription = "Esporta",
-                                tint = SpatialColors.SpatialBlue,
-                                modifier = Modifier.padding(9.dp).size(19.dp)
+                                tint = palette.spatialBlue,
+                                modifier = Modifier.padding(9.dp).size(18.dp)
                             )
                         }
                     }
@@ -183,9 +191,9 @@ fun ProjectsScreen(
                         Surface(
                             modifier = Modifier.springBounce(onClick = { onSelectProject(proj.id) }),
                             shape = RoundedCornerShape(999.dp),
-                            color = if (selected) SpatialColors.SpatialBlue else SpatialColors.SurfacePure,
+                            color = if (selected) palette.inkPrimary else palette.surfacePure,
                             shadowElevation = if (selected) 4.dp else 1.dp,
-                            border = if (selected) null else BorderStroke(0.6.dp, SpatialColors.Hairline)
+                            border = if (selected) null else BorderStroke(0.6.dp, palette.hairline)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -194,14 +202,14 @@ fun ProjectsScreen(
                                 Icon(
                                     Icons.Outlined.HomeWork,
                                     contentDescription = null,
-                                    tint = if (selected) SpatialColors.OnPrimaryAccent else SpatialColors.InkSecondary,
+                                    tint = if (selected) palette.canvasBg else palette.inkSecondary,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = proj.name,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) SpatialColors.OnPrimaryAccent else SpatialColors.InkPrimary,
+                                    color = if (selected) palette.canvasBg else palette.inkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -212,7 +220,7 @@ fun ProjectsScreen(
                     Surface(
                         modifier = Modifier.springBounce(onClick = { showNewProjectDialog = true }),
                         shape = RoundedCornerShape(999.dp),
-                        color = SpatialColors.SurfaceTinted
+                        color = palette.surfaceTinted
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
@@ -221,14 +229,14 @@ fun ProjectsScreen(
                             Icon(
                                 Icons.Outlined.Add,
                                 contentDescription = null,
-                                tint = SpatialColors.SpatialBlue,
+                                tint = palette.spatialBlue,
                                 modifier = Modifier.size(15.dp)
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = "Nuova Casa",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = SpatialColors.SpatialBlue
+                                color = palette.spatialBlue
                             )
                         }
                     }
@@ -261,12 +269,12 @@ fun ProjectsScreen(
                         Text(
                             text = "Ambienti (${activeProject.rooms.size})",
                             style = MaterialTheme.typography.titleLarge,
-                            color = SpatialColors.InkPrimary
+                            color = palette.inkPrimary
                         )
                         Surface(
                             modifier = Modifier.springBounce(onClick = onStartScan),
                             shape = RoundedCornerShape(999.dp),
-                            color = SpatialColors.SurfaceTinted
+                            color = palette.surfaceTinted
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -275,14 +283,14 @@ fun ProjectsScreen(
                                 Icon(
                                     Icons.Outlined.Add,
                                     contentDescription = null,
-                                    tint = SpatialColors.SpatialBlue,
+                                    tint = palette.spatialBlue,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = "Scansiona",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = SpatialColors.SpatialBlue
+                                    color = palette.spatialBlue
                                 )
                             }
                         }
@@ -295,8 +303,9 @@ fun ProjectsScreen(
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(24.dp),
-                        color = SpatialColors.SurfacePure,
-                        shadowElevation = 4.dp
+                        color = palette.surfacePure,
+                        shadowElevation = 4.dp,
+                        border = if (palette.isDark) BorderStroke(0.6.dp, palette.hairline) else null
                     ) {
                         Column(
                             modifier = Modifier.padding(28.dp).fillMaxWidth(),
@@ -306,23 +315,23 @@ fun ProjectsScreen(
                                 modifier = Modifier
                                     .size(56.dp)
                                     .clip(CircleShape)
-                                    .background(SpatialColors.SurfaceTinted),
+                                    .background(palette.surfaceTinted),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.Outlined.Sensors,
                                     contentDescription = null,
-                                    tint = SpatialColors.SpatialBlue,
+                                    tint = palette.spatialBlue,
                                     modifier = Modifier.size(28.dp)
                                 )
                             }
                             Spacer(Modifier.height(12.dp))
-                            Text("Pronto per il primo rilievo", style = MaterialTheme.typography.titleMedium)
+                            Text("Pronto per il primo rilievo", style = MaterialTheme.typography.titleMedium, color = palette.inkPrimary)
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 "Apri lo Scanner AR per rilevare pareti, finestre e creare il modello 3D.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = SpatialColors.InkSecondary
+                                color = palette.inkSecondary
                             )
                             Spacer(Modifier.height(16.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -330,14 +339,14 @@ fun ProjectsScreen(
                                     onClick = onStartScan,
                                     shape = RoundedCornerShape(999.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = SpatialColors.SpatialBlue,
-                                        contentColor = SpatialColors.OnPrimaryAccent
+                                        containerColor = palette.spatialBlue,
+                                        contentColor = palette.onPrimaryAccent
                                     )
                                 ) {
                                     Text("Avvia Scanner")
                                 }
                                 TextButton(onClick = onRestoreDemo) {
-                                    Text("Carica Demo", color = SpatialColors.SpatialBlue)
+                                    Text("Carica Demo", color = palette.spatialBlue)
                                 }
                             }
                         }
@@ -379,6 +388,7 @@ private fun AppleHouseHeroCard(
     onOpenWholeHouse2D: () -> Unit,
     onOpenWholeHouse3D: () -> Unit
 ) {
+    val palette = SpatialColors.current
     val metrics = remember(project) { RoomGeometryEngine.computeHouseMetrics(project) }
     val areaVal = if (unitSystem == UnitSystem.METRIC) metrics.totalFloorAreaSqm else metrics.totalFloorAreaSqm * 10.76391f
     val wallVal = if (unitSystem == UnitSystem.METRIC) metrics.totalNetWallAreaSqm else metrics.totalNetWallAreaSqm * 10.76391f
@@ -389,18 +399,18 @@ private fun AppleHouseHeroCard(
             .shadow(
                 elevation = 12.dp,
                 shape = RoundedCornerShape(26.dp),
-                ambientColor = SpatialColors.ShadowTint,
-                spotColor = SpatialColors.ShadowTint
+                ambientColor = palette.shadowTint,
+                spotColor = palette.shadowTint
             ),
         shape = RoundedCornerShape(26.dp),
-        color = SpatialColors.SurfacePure,
-        border = BorderStroke(0.8.dp, SpatialColors.Hairline)
+        color = palette.surfacePure,
+        border = if (palette.isDark) BorderStroke(0.8.dp, palette.hairline) else null
     ) {
         Column(
             modifier = Modifier
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(Color(0xFF121622), Color(0xFF0A0C11))
+                        colors = listOf(palette.surfacePure, palette.heroGradientEnd)
                     )
                 )
                 .padding(20.dp)
@@ -414,13 +424,13 @@ private fun AppleHouseHeroCard(
                     Text(
                         text = project.name,
                         style = MaterialTheme.typography.titleLarge,
-                        color = SpatialColors.InkPrimary
+                        color = palette.inkPrimary
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = project.subtitle,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SpatialColors.InkSecondary
+                        color = palette.inkSecondary
                     )
                 }
 
@@ -430,72 +440,59 @@ private fun AppleHouseHeroCard(
                         suffix = unitSystem.areaSuffix,
                         decimals = 1,
                         style = MaterialTheme.typography.headlineMedium,
-                        color = SpatialColors.SpatialBlue
+                        color = palette.spatialBlue
                     )
                     Text(
                         text = "Superficie netta",
                         style = MaterialTheme.typography.labelSmall,
-                        color = SpatialColors.InkTertiary
+                        color = palette.inkTertiary
                     )
                 }
             }
 
             Spacer(Modifier.height(16.dp))
 
-            // Clean Soft Inset Metrics Strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SoftMetricBox(
-                    label = "Pareti Nette",
-                    modifier = Modifier.weight(1f)
-                ) {
+                SoftMetricBox(label = "Pareti Nette", modifier = Modifier.weight(1f)) {
                     AnimatedMetricText(
                         targetValue = wallVal,
                         suffix = unitSystem.areaSuffix,
                         decimals = 0,
                         style = MaterialTheme.typography.titleMedium,
-                        color = SpatialColors.InkPrimary
+                        color = palette.inkPrimary
                     )
                 }
-                SoftMetricBox(
-                    label = "Pittura (2m)",
-                    modifier = Modifier.weight(1f)
-                ) {
+                SoftMetricBox(label = "Pittura (2m)", modifier = Modifier.weight(1f)) {
                     AnimatedMetricText(
                         targetValue = metrics.totalPaintLitersTwoCoats,
                         suffix = "L",
                         decimals = 1,
                         style = MaterialTheme.typography.titleMedium,
-                        color = SpatialColors.InkPrimary
+                        color = palette.inkPrimary
                     )
                 }
-                SoftMetricBox(
-                    label = "Infissi",
-                    modifier = Modifier.weight(1f)
-                ) {
+                SoftMetricBox(label = "Infissi", modifier = Modifier.weight(1f)) {
                     Text(
                         text = "${metrics.totalDoors}P · ${metrics.totalWindows}F",
                         style = MaterialTheme.typography.titleMedium,
-                        color = SpatialColors.InkPrimary
+                        color = palette.inkPrimary
                     )
                 }
             }
 
             Spacer(Modifier.height(16.dp))
 
-            // Tactile Apple Pill CTAs
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
-                    modifier = Modifier
-                        .weight(1.25f)
-                        .springBounce(onClick = onStartScan),
+                    modifier = Modifier.weight(1.25f).springBounce(onClick = onStartScan),
                     shape = RoundedCornerShape(16.dp),
-                    color = SpatialColors.SpatialBlue,
+                    color = palette.spatialBlue,
                     shadowElevation = 4.dp
                 ) {
                     Row(
@@ -503,73 +500,41 @@ private fun AppleHouseHeroCard(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Rounded.CameraAlt,
-                            contentDescription = null,
-                            tint = SpatialColors.OnPrimaryAccent,
-                            modifier = Modifier.size(17.dp)
-                        )
+                        Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = palette.onPrimaryAccent, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Scansiona",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = SpatialColors.OnPrimaryAccent,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Text("Scansiona", style = MaterialTheme.typography.labelMedium, color = palette.onPrimaryAccent, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
                 Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .springBounce(onClick = onOpenWholeHouse2D),
+                    modifier = Modifier.weight(1f).springBounce(onClick = onOpenWholeHouse2D),
                     shape = RoundedCornerShape(16.dp),
-                    color = SpatialColors.SurfaceSoft
+                    color = palette.surfaceSoft
                 ) {
                     Row(
                         modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Outlined.Map,
-                            contentDescription = null,
-                            tint = SpatialColors.InkPrimary,
-                            modifier = Modifier.size(17.dp)
-                        )
+                        Icon(Icons.Outlined.Map, contentDescription = null, tint = palette.inkPrimary, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "Pianta",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = SpatialColors.InkPrimary
-                        )
+                        Text("Pianta", style = MaterialTheme.typography.labelMedium, color = palette.inkPrimary)
                     }
                 }
 
                 Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .springBounce(onClick = onOpenWholeHouse3D),
+                    modifier = Modifier.weight(1f).springBounce(onClick = onOpenWholeHouse3D),
                     shape = RoundedCornerShape(16.dp),
-                    color = SpatialColors.SurfaceTinted
+                    color = palette.surfaceTinted
                 ) {
                     Row(
                         modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Rounded.ViewInAr,
-                            contentDescription = null,
-                            tint = SpatialColors.SpatialBlue,
-                            modifier = Modifier.size(17.dp)
-                        )
+                        Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = palette.spatialBlue, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "3D",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = SpatialColors.SpatialBlue
-                        )
+                        Text("3D", style = MaterialTheme.typography.labelMedium, color = palette.spatialBlue)
                     }
                 }
             }
@@ -583,13 +548,14 @@ private fun SoftMetricBox(
     modifier: Modifier = Modifier,
     valueContent: @Composable () -> Unit
 ) {
+    val palette = SpatialColors.current
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
-        color = SpatialColors.CanvasBg
+        color = palette.canvasBg
     ) {
         Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp)) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = SpatialColors.InkSecondary)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = palette.inkSecondary)
             Spacer(Modifier.height(3.dp))
             valueContent()
         }
@@ -605,6 +571,7 @@ private fun SpatialRoomCard(
     onOpen3D: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val palette = SpatialColors.current
     val metrics = remember(room) { RoomGeometryEngine.computeRoomMetrics(room) }
     val accent = Color(room.category.accentColorHex)
 
@@ -615,22 +582,25 @@ private fun SpatialRoomCard(
             .shadow(
                 elevation = if (isSelected) 8.dp else 4.dp,
                 shape = RoundedCornerShape(22.dp),
-                ambientColor = SpatialColors.ShadowTint,
-                spotColor = SpatialColors.ShadowTint
+                ambientColor = palette.shadowTint,
+                spotColor = palette.shadowTint
             ),
         shape = RoundedCornerShape(22.dp),
-        color = SpatialColors.SurfacePure,
-        border = if (isSelected) BorderStroke(1.2.dp, accent.copy(alpha = 0.45f)) else null
+        color = palette.surfacePure,
+        border = when {
+            isSelected -> BorderStroke(1.2.dp, accent.copy(alpha = 0.55f))
+            palette.isDark -> BorderStroke(0.6.dp, palette.hairline)
+            else -> null
+        }
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Architectural Paper Mini Blueprint
             Surface(
                 modifier = Modifier.size(62.dp),
                 shape = RoundedCornerShape(15.dp),
-                color = accent.copy(alpha = 0.08f)
+                color = accent.copy(alpha = if (palette.isDark) 0.16f else 0.09f)
             ) {
                 Canvas(modifier = Modifier.fillMaxSize().padding(9.dp)) {
                     if (room.corners.size >= 3) {
@@ -645,7 +615,7 @@ private fun SpatialRoomCard(
                             if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
                         }
                         path.close()
-                        drawPath(path, color = accent.copy(alpha = 0.22f))
+                        drawPath(path, color = accent.copy(alpha = 0.24f))
                         drawPath(path, color = accent, style = Stroke(width = 3.2f, join = StrokeJoin.Round))
                     }
                 }
@@ -657,7 +627,7 @@ private fun SpatialRoomCard(
                 Text(
                     text = room.name,
                     style = MaterialTheme.typography.titleMedium,
-                    color = SpatialColors.InkPrimary,
+                    color = palette.inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -672,14 +642,14 @@ private fun SpatialRoomCard(
                     Text(
                         text = " · H ${RoomGeometryEngine.formatLength(room.ceilingHeightMeters, unitSystem)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = SpatialColors.InkSecondary
+                        color = palette.inkSecondary
                     )
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = "Perim. ${RoomGeometryEngine.formatLength(metrics.perimeterMeters, unitSystem)} · ${metrics.doorCount} porte, ${metrics.windowCount} finestre",
                     style = MaterialTheme.typography.labelSmall,
-                    color = SpatialColors.InkTertiary,
+                    color = palette.inkTertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -689,12 +659,12 @@ private fun SpatialRoomCard(
                 Surface(
                     modifier = Modifier.springBounce(onClick = onOpen3D),
                     shape = CircleShape,
-                    color = SpatialColors.SurfaceTinted
+                    color = palette.surfaceTinted
                 ) {
                     Icon(
                         Icons.Outlined.ViewInAr,
                         contentDescription = "Apri 3D",
-                        tint = SpatialColors.SpatialBlue,
+                        tint = palette.spatialBlue,
                         modifier = Modifier.padding(8.dp).size(19.dp)
                     )
                 }
@@ -702,7 +672,7 @@ private fun SpatialRoomCard(
                     Icon(
                         Icons.Outlined.DeleteOutline,
                         contentDescription = "Elimina",
-                        tint = SpatialColors.InkTertiary,
+                        tint = palette.inkTertiary,
                         modifier = Modifier.size(19.dp)
                     )
                 }
@@ -716,14 +686,15 @@ private fun NewProjectDialog(
     onDismiss: () -> Unit,
     onConfirm: (String, String) -> Unit
 ) {
+    val palette = SpatialColors.current
     var name by remember { mutableStateOf("") }
     var subtitle by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SpatialColors.SurfacePure,
+        containerColor = palette.surfacePure,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("Nuovo Progetto Casa", color = SpatialColors.InkPrimary) },
+        title = { Text("Nuovo Progetto Casa", color = palette.inkPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -747,13 +718,13 @@ private fun NewProjectDialog(
                 onClick = { onConfirm(name, subtitle) },
                 shape = RoundedCornerShape(999.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = SpatialColors.SpatialBlue,
-                    contentColor = SpatialColors.OnPrimaryAccent
+                    containerColor = palette.spatialBlue,
+                    contentColor = palette.onPrimaryAccent
                 )
             ) { Text("Crea e Scansiona") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annulla", color = SpatialColors.InkSecondary) }
+            TextButton(onClick = onDismiss) { Text("Annulla", color = palette.inkSecondary) }
         }
     )
 }

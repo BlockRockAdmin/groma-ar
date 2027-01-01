@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -67,10 +68,6 @@ import com.linkvibes.groma.ui.viewmodel.AppTab
 import kotlinx.coroutines.delay
 import java.util.Locale
 
-/**
- * Apple-style tactile spring bounce on press.
- * Smoothly compresses on touch down and rebounds with organic spring physics.
- */
 fun Modifier.springBounce(
     pressedScale: Float = 0.965f,
     onClick: (() -> Unit)? = null
@@ -117,9 +114,6 @@ fun Modifier.springBounce(
         }
 }
 
-/**
- * Staggered smooth spring entrance for cards and sections (Apple Health / Home feel).
- */
 @Composable
 fun StaggeredSpringEntrance(
     index: Int,
@@ -128,14 +122,14 @@ fun StaggeredSpringEntrance(
 ) {
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        delay((index * 48L).coerceAtMost(260L))
+        delay((index * 45L).coerceAtMost(240L))
         visible = true
     }
 
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = fadeIn(animationSpec = tween(durationMillis = 360)) +
+        enter = fadeIn(animationSpec = tween(durationMillis = 340)) +
             slideInVertically(
                 initialOffsetY = { it / 6 },
                 animationSpec = spring(
@@ -148,9 +142,6 @@ fun StaggeredSpringEntrance(
     }
 }
 
-/**
- * Smoothly rolling animated numeric counter (e.g. "73.8 m²", "37.0 L").
- */
 @Composable
 fun AnimatedMetricText(
     targetValue: Float,
@@ -173,7 +164,7 @@ fun AnimatedMetricText(
 }
 
 /**
- * Apple iOS-style Floating Liquid-Glass Segmented Control Pill.
+ * Apple iOS Liquid-Glass Segmented Control with specular highlight sheen & spring-sliding pill.
  */
 @Composable
 fun SpatialSegmentedControl(
@@ -181,19 +172,42 @@ fun SpatialSegmentedControl(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    darkGlass: Boolean = false
+    forceDarkGlass: Boolean = false
 ) {
+    val palette = SpatialColors.current
     val haptics = LocalHapticFeedback.current
-    val containerColor = if (darkGlass) Color(0xCC0B0D14) else SpatialColors.SurfaceSoft
-    val thumbColor = SpatialColors.SpatialBlue
-    val activeText = SpatialColors.OnPrimaryAccent
-    val inactiveText = SpatialColors.InkSecondary
+    val isDarkGlass = forceDarkGlass || palette.isDark
+
+    val containerColor = when {
+        forceDarkGlass -> Color(0x8A141821)
+        palette.isDark -> palette.surfaceSoft
+        else -> palette.surfaceSoft
+    }
+    val thumbColor = when {
+        forceDarkGlass -> Color(0xF2FFFFFF)
+        palette.isDark -> Color(0xFF343844)
+        else -> Color.White
+    }
+    val activeText = when {
+        forceDarkGlass -> Color(0xFF1D1D1F)
+        else -> palette.inkPrimary
+    }
+    val inactiveText = when {
+        forceDarkGlass -> Color(0xFFD1D5DB)
+        else -> palette.inkSecondary
+    }
+    val borderBrush = Brush.verticalGradient(
+        listOf(
+            if (isDarkGlass) Color.White.copy(alpha = 0.18f) else Color.White,
+            if (isDarkGlass) Color.White.copy(alpha = 0.06f) else palette.hairline
+        )
+    )
 
     Surface(
         modifier = modifier.height(38.dp),
         shape = RoundedCornerShape(999.dp),
         color = containerColor,
-        border = BorderStroke(0.8.dp, if (darkGlass) Color.White.copy(alpha = 0.16f) else SpatialColors.Hairline)
+        border = BorderStroke(0.9.dp, borderBrush)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(3.dp)) {
             val count = options.size.coerceAtLeast(1)
@@ -207,7 +221,6 @@ fun SpatialSegmentedControl(
                 label = "seg_thumb"
             )
 
-            // Sliding elevated white pill
             Box(
                 modifier = Modifier
                     .offset(x = thumbOffset)
@@ -216,8 +229,8 @@ fun SpatialSegmentedControl(
                     .shadow(
                         elevation = 4.dp,
                         shape = RoundedCornerShape(999.dp),
-                        ambientColor = SpatialColors.ShadowTint,
-                        spotColor = SpatialColors.ShadowTint
+                        ambientColor = palette.shadowTint,
+                        spotColor = palette.shadowTint
                     )
                     .clip(RoundedCornerShape(999.dp))
                     .background(thumbColor)
@@ -256,24 +269,39 @@ fun SpatialSegmentedControl(
 }
 
 /**
- * Apple-style Floating Frosted Glass Navigation Dock with spring-sliding active capsule.
+ * Apple Liquid-Glass Floating Navigation Dock with subtle specular glass rim & spring active pill.
  */
 @Composable
 fun FloatingGlassNavigationBar(
     selectedTab: AppTab,
     onSelectTab: (AppTab) -> Unit,
-    darkGlass: Boolean = false,
+    forceDarkGlass: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val palette = SpatialColors.current
     val tabs = AppTab.entries
     val selectedIdx = tabs.indexOf(selectedTab).coerceAtLeast(0)
     val haptics = LocalHapticFeedback.current
+    val dark = forceDarkGlass || palette.isDark
 
-    val dockBg = Color(0xEB0E1017)
-    val dockBorder = Color.White.copy(alpha = 0.12f)
-    val activePillBg = SpatialColors.SpatialBlue.copy(alpha = 0.16f)
-    val activeTint = SpatialColors.SpatialBlue
-    val inactiveTint = SpatialColors.InkSecondary
+    val dockBg = if (forceDarkGlass) Color(0xDC0E1017) else palette.dockGlassBg
+    val borderBrush = Brush.verticalGradient(
+        listOf(
+            if (dark) Color.White.copy(alpha = 0.22f) else Color.White,
+            if (dark) Color.White.copy(alpha = 0.06f) else palette.dockBorder
+        )
+    )
+    val activePillBg = when {
+        palette.isDark -> palette.surfaceTinted
+        forceDarkGlass -> Color(0x3338BDF8)
+        else -> palette.surfaceTinted
+    }
+    val activeTint = when {
+        palette.isDark -> palette.spatialBlue
+        forceDarkGlass -> Color(0xFF38BDF8)
+        else -> palette.spatialBlue
+    }
+    val inactiveTint = if (dark) Color(0xFF98A2B3) else palette.inkSecondary
 
     Box(
         modifier = modifier
@@ -287,18 +315,26 @@ fun FloatingGlassNavigationBar(
                 .fillMaxWidth()
                 .height(66.dp)
                 .shadow(
-                    elevation = 16.dp,
+                    elevation = 18.dp,
                     shape = RoundedCornerShape(33.dp),
-                    ambientColor = Color(0x22000000),
-                    spotColor = Color(0x22000000)
+                    ambientColor = Color(0x28000000),
+                    spotColor = Color(0x28000000)
                 ),
             shape = RoundedCornerShape(33.dp),
             color = dockBg,
-            border = BorderStroke(1.dp, dockBorder)
+            border = BorderStroke(1.dp, borderBrush)
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                if (dark) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.45f),
+                                Color.Transparent
+                            )
+                        )
+                    )
                     .padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
                 val tabWidth: Dp = maxWidth / tabs.size
@@ -311,7 +347,6 @@ fun FloatingGlassNavigationBar(
                     label = "dock_pill"
                 )
 
-                // Gliding translucent pill behind active tab
                 Box(
                     modifier = Modifier
                         .offset(x = indicatorOffset)
@@ -325,7 +360,7 @@ fun FloatingGlassNavigationBar(
                     tabs.forEach { tab ->
                         val selected = tab == selectedTab
                         val iconScale by animateFloatAsState(
-                            targetValue = if (selected) 1.08f else 0.96f,
+                            targetValue = if (selected) 1.09f else 0.95f,
                             animationSpec = spring(
                                 dampingRatio = Spring.DampingRatioMediumBouncy,
                                 stiffness = Spring.StiffnessMedium
@@ -382,9 +417,6 @@ fun FloatingGlassNavigationBar(
     }
 }
 
-/**
- * Reusable organic spring value helper for 0f -> 1f entrance progress (e.g. 3D wall-rise animation).
- */
 @Composable
 fun rememberSpringEntranceProgress(key: Any?): Float {
     val progress = remember(key) { Animatable(0f) }

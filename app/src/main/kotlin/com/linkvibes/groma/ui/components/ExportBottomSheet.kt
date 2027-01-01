@@ -44,12 +44,13 @@ fun ExportBottomSheet(
     onDismiss: () -> Unit,
     onExport: (ExportFormat, Boolean) -> Unit
 ) {
+    val palette = SpatialColors.current
     var onlyRoom by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpatialColors.SurfacePure,
-        contentColor = SpatialColors.InkPrimary,
+        containerColor = palette.surfacePure,
+        contentColor = palette.inkPrimary,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -62,12 +63,12 @@ fun ExportBottomSheet(
             Text(
                 text = "Esporta Rilievo",
                 style = MaterialTheme.typography.titleLarge,
-                color = SpatialColors.InkPrimary
+                color = palette.inkPrimary
             )
             Text(
                 text = "Condividi modelli 3D, planimetrie CAD o computo metrico di $projectName",
                 style = MaterialTheme.typography.bodyMedium,
-                color = SpatialColors.InkSecondary
+                color = palette.inkSecondary
             )
 
             if (selectedRoomName != null) {
@@ -82,25 +83,25 @@ fun ExportBottomSheet(
             ExportFormatRow(
                 format = ExportFormat.OBJ,
                 icon = Icons.Outlined.ViewInAr,
-                accent = SpatialColors.SpatialBlue,
+                accent = palette.spatialBlue,
                 onClick = { onExport(ExportFormat.OBJ, onlyRoom) }
             )
             ExportFormatRow(
                 format = ExportFormat.SVG,
                 icon = Icons.Outlined.Map,
-                accent = SpatialColors.SageGreen,
+                accent = palette.sageGreen,
                 onClick = { onExport(ExportFormat.SVG, onlyRoom) }
             )
             ExportFormatRow(
                 format = ExportFormat.REPORT,
                 icon = Icons.Outlined.Description,
-                accent = SpatialColors.WarmOak,
+                accent = palette.warmOak,
                 onClick = { onExport(ExportFormat.REPORT, onlyRoom) }
             )
             ExportFormatRow(
                 format = ExportFormat.JSON,
                 icon = Icons.Outlined.Code,
-                accent = SpatialColors.SoftIris,
+                accent = palette.softIris,
                 onClick = { onExport(ExportFormat.JSON, onlyRoom) }
             )
 
@@ -108,13 +109,13 @@ fun ExportBottomSheet(
                 Spacer(Modifier.height(2.dp))
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = Color(0x1E22C55E),
-                    border = BorderStroke(0.8.dp, SpatialColors.SageGreen.copy(alpha = 0.45f))
+                    color = palette.sageGreen.copy(alpha = 0.14f),
+                    border = BorderStroke(0.8.dp, palette.sageGreen.copy(alpha = 0.35f))
                 ) {
                     Text(
                         text = "Salvato: ${lastExport.file.name} (${lastExport.sizeBytes} byte)",
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFF4ADE80),
+                        color = palette.sageGreen,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                     )
                 }
@@ -130,10 +131,11 @@ private fun ExportFormatRow(
     accent: Color,
     onClick: () -> Unit
 ) {
+    val palette = SpatialColors.current
     Surface(
         modifier = Modifier.springBounce(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = SpatialColors.CanvasBg
+        color = palette.canvasBg
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -141,18 +143,18 @@ private fun ExportFormatRow(
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = accent.copy(alpha = 0.14f)
+                color = accent.copy(alpha = 0.15f)
             ) {
                 Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.padding(9.dp).size(22.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(format.titleIt, style = MaterialTheme.typography.titleMedium, color = SpatialColors.InkPrimary)
-                Text(format.subtitleIt, style = MaterialTheme.typography.labelSmall, color = SpatialColors.InkSecondary)
+                Text(format.titleIt, style = MaterialTheme.typography.titleMedium, color = palette.inkPrimary)
+                Text(format.subtitleIt, style = MaterialTheme.typography.labelSmall, color = palette.inkSecondary)
             }
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = SpatialColors.SurfacePure
+                color = palette.surfacePure
             ) {
                 Text(
                     text = ".${format.extension.uppercase()}",
