@@ -12,7 +12,8 @@ data class RaycastHitResult(
     val floorPoint: Point2D,
     val floorElevationY: Float,
     val distanceMeters: Float,
-    val planeTypeLabel: String
+    val planeTypeLabel: String,
+    val isProjectedContinuity: Boolean = false
 )
 
 data class ArFloorHitMatch(
@@ -46,6 +47,8 @@ data class ArCoreLiveFrameState(
     val detectedWallsCount: Int = 0,
     val floorHit: RaycastHitResult? = null,
     val elevationWarningIt: String? = null,
+    val motionStability: MotionStabilityState = MotionStabilityState.SMOOTH,
+    val motionGuidanceIt: String? = null,
     val realDepthSamples: Int = 0,
     val liveAnchorCorners: List<Point2D> = emptyList(),
     val projectedCorners: List<ProjectedCorner2D> = emptyList(),

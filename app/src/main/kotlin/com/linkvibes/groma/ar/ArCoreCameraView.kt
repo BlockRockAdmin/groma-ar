@@ -1,6 +1,10 @@
 package com.linkvibes.groma.ar
 
 import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
@@ -36,6 +40,9 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.hypot
 
 sealed interface ArAnchorCommand {
@@ -191,6 +198,28 @@ private class ArCoreGlController(
     // Real ARCore Anchors owned by this session; poses update automatically every frame!
     private val cornerAnchors = mutableListOf<Anchor>()
     private var lastLockedFloorY: Float? = null
+    private var lastKnownFloorY: Float? = null
+
+    // Hardware gyroscope + persistent vertical wall memory for smooth continuity past obstacles
+    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val gyroSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    private val gyroGuard = GyroMotionGuard()
+    private val wallMemory = PersistentWallMemory()
+    @Volatile
+    private var lastHardwareGyroMs = 0L
+    private var lastPoseQuat: FloatArray? = null
+    private var lastPoseTimeMs = 0L
+    private var trackingPausedSinceMs = 0L
+
+    private val gyroListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            if (event.sensor.type != Sensor.TYPE_GYROSCOPE || event.values.size < 3) return
+            val now = System.currentTimeMillis()
+            lastHardwareGyroMs = now
+            gyroGuard.onGyroSampleRadPerSec(event.values[0], event.values[1], event.values[2], now)
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
 
     private val backgroundRenderer = ArCoreBackgroundRenderer()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -248,12 +277,16 @@ private class ArCoreGlController(
                 )
             }
         }
+        if (isResumed && gyroSensor != null) {
+            sensorManager?.registerListener(gyroListener, gyroSensor, SensorManager.SENSOR_DELAY_GAME)
+        }
         startedInfo?.let { (id, depth, rawDepth) ->
             mainHandler.post { onSessionStarted(id, depth, rawDepth) }
         }
     }
 
     fun pauseSession() {
+        sensorManager?.unregisterListener(gyroListener)
         synchronized(sessionLock) {
             isResumed = false
             runCatching { session?.pause() }
@@ -261,11 +294,17 @@ private class ArCoreGlController(
     }
 
     fun closeSession() {
+        sensorManager?.unregisterListener(gyroListener)
         var closedSessionId: Long? = null
         synchronized(sessionLock) {
             isResumed = false
             cameraTextureBound = false
             detachAllAnchorsLocked()
+            lastKnownFloorY = null
+            lastPoseQuat = null
+            trackingPausedSinceMs = 0L
+            gyroGuard.reset()
+            wallMemory.clear()
             commandBus.queue.clear()
             if (session != null) {
                 closedSessionId = activeSessionId
@@ -307,7 +346,7 @@ private class ArCoreGlController(
 
         val frame: Frame
         val floorPlanes: List<Plane>
-        val verticalPlanes: List<Plane>
+        val allVerticalPlanes: List<Plane>
         val currentSessionId: Long
         val activeSession: Session
         synchronized(sessionLock) {
@@ -324,22 +363,45 @@ private class ArCoreGlController(
             frame = runCatching { s.update() }.getOrElse { return }
             activeSession = s
             currentSessionId = activeSessionId
-            val allTrackedPlanes = s.getAllTrackables(Plane::class.java).filter { p ->
-                p.trackingState == TrackingState.TRACKING && p.subsumedBy == null
+            val allSessionPlanes = s.getAllTrackables(Plane::class.java)
+            floorPlanes = allSessionPlanes.filter { p ->
+                p.trackingState == TrackingState.TRACKING &&
+                    p.subsumedBy == null &&
+                    p.type == Plane.Type.HORIZONTAL_UPWARD_FACING
             }
-            floorPlanes = allTrackedPlanes.filter { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
-            verticalPlanes = allTrackedPlanes.filter { it.type == Plane.Type.VERTICAL }
+            allVerticalPlanes = allSessionPlanes.filter { it.type == Plane.Type.VERTICAL }
         }
 
         backgroundRenderer.draw(frame)
 
+        val nowMs = System.currentTimeMillis()
         val camera = frame.camera
         val isTracking = camera.trackingState == TrackingState.TRACKING
+        if (isTracking) {
+            trackingPausedSinceMs = 0L
+        } else if (trackingPausedSinceMs == 0L) {
+            trackingPausedSinceMs = nowMs
+        }
+
+        // Cross-check motion stability using hardware gyroscope (or ARCore pose delta fallback)
+        if (isTracking && nowMs - lastHardwareGyroMs > 250L) {
+            val q = camera.pose.rotationQuaternion
+            val prevQ = lastPoseQuat
+            val dtSec = (nowMs - lastPoseTimeMs) / 1000f
+            if (prevQ != null && dtSec in 0.008f..0.5f) {
+                val dot = abs(prevQ[0] * q[0] + prevQ[1] * q[1] + prevQ[2] * q[2] + prevQ[3] * q[3]).coerceIn(0f, 1f)
+                val deltaDeg = (2.0 * acos(dot.toDouble()) * 180.0 / PI).toFloat()
+                gyroGuard.onAngularSpeedDegPerSec(deltaDeg / dtSec, nowMs)
+            }
+            lastPoseQuat = q.copyOf()
+            lastPoseTimeMs = nowMs
+        }
+        val motion = gyroGuard.snapshot()
 
         // Determine reference floor elevation:
         // - If anchor #0 exists, track its continuously-updated ARCore Anchor Y (keeping lastLockedFloorY
         //   if anchor #0 briefly pauses while behind the user).
-        // - Otherwise use the lowest tracked horizontal plane Y so tables/beds are rejected.
+        // - Otherwise use the lowest tracked horizontal plane Y (persisted across brief smooth gaps).
         val lowestTrackedY = floorPlanes.minOfOrNull { it.centerPose.ty() }
         val lockedFloorY = synchronized(sessionLock) {
             val firstAnchor = cornerAnchors.firstOrNull()
@@ -352,6 +414,12 @@ private class ArCoreGlController(
                 }
                 lastLockedFloorY
             }
+        }
+        val effectiveFloorY = lockedFloorY ?: lowestTrackedY ?: lastKnownFloorY
+        if (lockedFloorY != null) {
+            lastKnownFloorY = lockedFloorY
+        } else if (lowestTrackedY != null) {
+            lastKnownFloorY = lowestTrackedY
         }
 
         val hitEval = if (isTracking && viewportWidth > 0 && viewportHeight > 0) {
@@ -366,13 +434,41 @@ private class ArCoreGlController(
             ArHitEvaluation.NoFloorHit
         }
 
+        // Gyro-gated floor continuity projection: if a box, plant, or shadow covers the floor
+        // corner (so hitTestArCore has no floor polygon under the reticle, and it is NOT an
+        // elevated table/bed plane), project the gyro-fused optical ray onto the locked floorY
+        // so the user never gets stuck over corner obstacles during smooth panning.
+        val continuityFloorHit = if (
+            isTracking &&
+            hitEval is ArHitEvaluation.NoFloorHit &&
+            motion.allowOccludedFloorProjection &&
+            effectiveFloorY != null
+        ) {
+            val camPose = camera.pose
+            val zAxis = camPose.zAxis
+            FloorRayProjector.projectCenterRayToFloor(
+                camX = camPose.tx(),
+                camY = camPose.ty(),
+                camZ = camPose.tz(),
+                forwardX = -zAxis[0],
+                forwardY = -zAxis[1],
+                forwardZ = -zAxis[2],
+                lockedFloorY = effectiveFloorY
+            )
+        } else {
+            null
+        }
+
         // Process pending UI Anchor commands strictly on the GL thread
         var commandProcessed = false
         while (true) {
             val cmd = commandBus.queue.poll() ?: break
             commandProcessed = true
             when (cmd) {
-                ArAnchorCommand.ClearAll -> synchronized(sessionLock) { detachAllAnchorsLocked() }
+                ArAnchorCommand.ClearAll -> synchronized(sessionLock) {
+                    detachAllAnchorsLocked()
+                    wallMemory.clear()
+                }
                 ArAnchorCommand.UndoLast -> synchronized(sessionLock) {
                     if (cornerAnchors.isNotEmpty()) {
                         val removed = cornerAnchors.removeAt(cornerAnchors.lastIndex)
@@ -383,38 +479,78 @@ private class ArCoreGlController(
                     }
                 }
                 ArAnchorCommand.PlaceAtCenter -> {
-                    when (hitEval) {
-                        is ArHitEvaluation.FloorHit -> {
-                            val created = runCatching { hitEval.match.hitResult.createAnchor() }.getOrNull()
-                            if (created != null) {
-                                val pose = created.pose
-                                synchronized(sessionLock) {
-                                    cornerAnchors.add(created)
-                                    if (cornerAnchors.size == 1) {
-                                        lastLockedFloorY = pose.ty()
+                    if (motion.state == MotionStabilityState.ABRUPT_JERK) {
+                        mainHandler.post {
+                            onAnchorPlaceRejected("Movimento brusco: rallenta un attimo per riallineare ARCore.")
+                        }
+                    } else {
+                        when (hitEval) {
+                            is ArHitEvaluation.FloorHit -> {
+                                val created = runCatching { hitEval.match.hitResult.createAnchor() }.getOrNull()
+                                if (created != null) {
+                                    val pose = created.pose
+                                    synchronized(sessionLock) {
+                                        cornerAnchors.add(created)
+                                        if (cornerAnchors.size == 1) {
+                                            lastLockedFloorY = pose.ty()
+                                        }
+                                    }
+                                    val pt = Point2D(pose.tx(), pose.tz())
+                                    val y = pose.ty()
+                                    mainHandler.post { onAnchorCornerAdded(pt, y) }
+                                } else {
+                                    mainHandler.post {
+                                        onAnchorPlaceRejected("Impossibile creare l'Anchor ARCore in questo punto.")
                                     }
                                 }
-                                val pt = Point2D(pose.tx(), pose.tz())
-                                val y = pose.ty()
-                                mainHandler.post { onAnchorCornerAdded(pt, y) }
-                            } else {
-                                mainHandler.post {
-                                    onAnchorPlaceRejected("Impossibile creare l'Anchor ARCore in questo punto.")
-                                }
                             }
-                        }
-                        is ArHitEvaluation.RejectedElevation -> {
-                            mainHandler.post { onAnchorPlaceRejected(hitEval.reasonIt) }
-                        }
-                        ArHitEvaluation.NoFloorHit -> {
-                            mainHandler.post {
-                                onAnchorPlaceRejected("Pavimento non ancora agganciato: punta il mirino a terra.")
+                            is ArHitEvaluation.RejectedElevation -> {
+                                mainHandler.post { onAnchorPlaceRejected(hitEval.reasonIt) }
+                            }
+                            ArHitEvaluation.NoFloorHit -> {
+                                val projected = continuityFloorHit
+                                if (projected != null) {
+                                    val created = synchronized(sessionLock) {
+                                        if (session === activeSession && isResumed) {
+                                            runCatching {
+                                                activeSession.createAnchor(
+                                                    Pose.makeTranslation(
+                                                        projected.floorPoint.x,
+                                                        projected.floorElevationY,
+                                                        projected.floorPoint.y
+                                                    )
+                                                )
+                                            }.getOrNull()?.also { anchor ->
+                                                cornerAnchors.add(anchor)
+                                                if (cornerAnchors.size == 1) {
+                                                    lastLockedFloorY = anchor.pose.ty()
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                    if (created != null) {
+                                        val pose = created.pose
+                                        val pt = Point2D(pose.tx(), pose.tz())
+                                        val y = pose.ty()
+                                        mainHandler.post { onAnchorCornerAdded(pt, y) }
+                                    } else {
+                                        mainHandler.post {
+                                            onAnchorPlaceRejected("Impossibile ancorare il punto su continuità pavimento: riprova.")
+                                        }
+                                    }
+                                } else {
+                                    mainHandler.post {
+                                        onAnchorPlaceRejected("Pavimento non ancora agganciato: punta il mirino a terra.")
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 is ArAnchorCommand.ApplyAutoCorners -> {
-                    val targetFloorY = lockedFloorY ?: lowestTrackedY
+                    val targetFloorY = effectiveFloorY
                     if (!isTracking || targetFloorY == null) {
                         mainHandler.post {
                             onAnchorPlaceRejected("Inquadra prima il pavimento per fissare la quota degli angoli rilevati.")
@@ -453,7 +589,7 @@ private class ArCoreGlController(
                     }
                 }
                 is ArAnchorCommand.AppendAutoCorners -> {
-                    val targetFloorY = lockedFloorY ?: lowestTrackedY
+                    val targetFloorY = effectiveFloorY
                     if (!isTracking || targetFloorY == null) {
                         mainHandler.post {
                             onAnchorPlaceRejected("Inquadra prima il pavimento per fissare la quota degli angoli rilevati.")
@@ -495,26 +631,47 @@ private class ArCoreGlController(
             }
         }
 
-        val now = System.currentTimeMillis()
-        if (!commandProcessed && now - lastUiDispatchMs < 60L) return
-        lastUiDispatchMs = now
+        if (!commandProcessed && nowMs - lastUiDispatchMs < 60L) return
+        lastUiDispatchMs = nowMs
 
-        val floorHit = (hitEval as? ArHitEvaluation.FloorHit)?.match?.measurement
+        val directFloorHit = (hitEval as? ArHitEvaluation.FloorHit)?.match?.measurement
+        val effectiveHit = directFloorHit ?: continuityFloorHit
         val elevationWarning = (hitEval as? ArHitEvaluation.RejectedElevation)?.reasonIt
         val depthSamples = if (isTracking) ArCoreHitTester.readRealDepthSamples(frame) else 0
 
-        // Real ARCore vertical-wall extraction + automatic wall-wall corner solver
-        val displayFloorY = lockedFloorY ?: lowestTrackedY
-        val rawVerticalObs = verticalPlanes.mapNotNull { extractVerticalPlaneObservation(it) }
-        val autoDetection = ArAutoCornerDetector.detect(rawVerticalObs, displayFloorY)
+        // Update persistent vertical wall memory (gated by smooth gyro motion so fast/abrupt
+        // turns never smear wall geometry, while PAUSED walls stay alive as you pan past objects)
+        val trackedVerticalMap = HashMap<Int, RawVerticalPlaneObservation>()
+        val removedVerticalIds = HashSet<Int>()
+        for (vp in allVerticalPlanes) {
+            val id = System.identityHashCode(vp)
+            if (vp.trackingState == TrackingState.STOPPED || vp.subsumedBy != null) {
+                removedVerticalIds.add(id)
+            } else if (vp.trackingState == TrackingState.TRACKING) {
+                extractVerticalPlaneObservation(vp)?.let { trackedVerticalMap[id] = it }
+            }
+        }
+        val persistedVerticals = wallMemory.update(
+            trackedWalls = trackedVerticalMap,
+            removedOrSubsumedIds = removedVerticalIds,
+            allowUpdates = isTracking && motion.allowWallMapUpdates
+        )
+        val autoDetection = ArAutoCornerDetector.detect(persistedVerticals, effectiveFloorY)
+
+        val pauseElapsedMs = if (trackingPausedSinceMs > 0L) nowMs - trackingPausedSinceMs else 0L
+        val bridgingPause = !isTracking && gyroGuard.canBridgeBriefTrackingPause(pauseElapsedMs)
 
         val hint = when {
+            motion.guidanceIt != null -> motion.guidanceIt
             elevationWarning != null -> elevationWarning
+            bridgingPause -> "Continuità giroscopio — muoviti piano verso una parete o il pavimento"
             autoDetection.isClosedLoop && autoDetection.corners.size >= 3 ->
                 "${autoDetection.corners.size} angoli rilevati dalle pareti — tocca Applica o fissa a mano"
             autoDetection.corners.isNotEmpty() ->
                 "${autoDetection.corners.size} angoli auto rilevati (${autoDetection.mergedWalls.size} pareti) — gira nella stanza"
-            floorHit != null -> "Pavimento agganciato — inquadra le pareti o fissa l'angolo"
+            effectiveHit?.isProjectedContinuity == true ->
+                "Continuità pavimento oltre ostacolo — puoi fissare l'angolo"
+            effectiveHit != null -> "Pavimento agganciato — inquadra le pareti o fissa l'angolo"
             isTracking -> "Muovi lentamente inquadrando pavimento e pareti"
             else -> ArCoreHitTester.trackingFailureHintIt(camera.trackingFailureReason)
         }
@@ -555,15 +712,15 @@ private class ArCoreGlController(
         // Project real auto-detected wall baselines & wall-wall corners onto the floor plane
         val projectedAutoWalls = mutableListOf<ProjectedSegment2D>()
         val projectedAutoCorners = mutableListOf<ProjectedCorner2D>()
-        if (canProject && displayFloorY != null) {
+        if (canProject && effectiveFloorY != null) {
             for (wall in autoDetection.mergedWalls) {
                 projectSegmentToScreen(
-                    wall.start.x, displayFloorY, wall.start.y,
-                    wall.end.x, displayFloorY, wall.end.y
+                    wall.start.x, effectiveFloorY, wall.start.y,
+                    wall.end.x, effectiveFloorY, wall.end.y
                 )?.let { projectedAutoWalls.add(it) }
             }
             for (corner in autoDetection.corners) {
-                projectPointToScreen(corner.x, displayFloorY, corner.y)
+                projectPointToScreen(corner.x, effectiveFloorY, corner.y)
                     ?.let { projectedAutoCorners.add(it) }
             }
         }
@@ -575,8 +732,10 @@ private class ArCoreGlController(
                 trackingHintIt = hint,
                 floorPlanesDetected = floorPlanes.size,
                 detectedWallsCount = autoDetection.mergedWalls.size,
-                floorHit = floorHit,
+                floorHit = effectiveHit,
                 elevationWarningIt = elevationWarning,
+                motionStability = motion.state,
+                motionGuidanceIt = motion.guidanceIt,
                 realDepthSamples = depthSamples,
                 liveAnchorCorners = updatedAnchorCorners,
                 projectedCorners = projectedCorners,

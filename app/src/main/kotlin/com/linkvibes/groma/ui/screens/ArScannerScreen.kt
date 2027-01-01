@@ -89,6 +89,7 @@ import com.linkvibes.groma.ar.ArCoreCameraView
 import com.linkvibes.groma.ar.ArCoreLiveFrameState
 import com.linkvibes.groma.ar.ArCoreSupportStatus
 import com.linkvibes.groma.ar.ArSessionCommandBus
+import com.linkvibes.groma.ar.MotionStabilityState
 import com.linkvibes.groma.ar.selectNewAutoCornersForMerge
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.OpeningType
@@ -397,9 +398,10 @@ private fun LiveArCoreScannerContent(
         // 3. Center ARCore Floor Hit-Test Reticle (circle strictly at exact screen center!)
         ArCoreFloorReticle(
             hasFloorLock = hasFloorLock,
-            hasElevationWarning = live.elevationWarningIt != null,
+            isProjectedContinuity = hit?.isProjectedContinuity == true,
+            hasWarning = live.elevationWarningIt != null || live.motionStability != MotionStabilityState.SMOOTH,
             distanceMeters = hit?.distanceMeters,
-            hintText = live.sessionError ?: live.trackingHintIt,
+            hintText = live.sessionError ?: live.motionGuidanceIt ?: live.trackingHintIt,
             snappedToClose = scan.arPreviewSnap?.snappedToClose == true,
             snappedAngleDeg = scan.arPreviewSnap?.snappedAngleDeg,
             unitSystem = state.unitSystem
@@ -433,7 +435,10 @@ private fun LiveArCoreScannerContent(
                         Spacer(Modifier.width(7.dp))
                         val statusLabel = when {
                             live.sessionError != null -> "Errore ARCore"
+                            live.motionStability == MotionStabilityState.ABRUPT_JERK -> "Giroscopio · movimento brusco"
+                            live.motionStability == MotionStabilityState.FAST_TURN -> "Giroscopio · rallenta"
                             live.detectedWallsCount > 0 -> "ARCore · ${live.floorPlanesDetected} pav · ${live.detectedWallsCount} pareti"
+                            hit != null && live.isTracking && hit.isProjectedContinuity -> "ARCore · continuità ostacolo"
                             hasFloorLock -> "ARCore · ${live.floorPlanesDetected} pav"
                             live.isTracking -> "ARCore · cerca pavimento/pareti"
                             else -> "ARCore · avvio..."
@@ -940,7 +945,8 @@ private fun ManualDrawingContent(
 @Composable
 private fun BoxScope.ArCoreFloorReticle(
     hasFloorLock: Boolean,
-    hasElevationWarning: Boolean,
+    isProjectedContinuity: Boolean,
+    hasWarning: Boolean,
     distanceMeters: Float?,
     hintText: String,
     snappedToClose: Boolean,
@@ -949,8 +955,9 @@ private fun BoxScope.ArCoreFloorReticle(
 ) {
     val accent by animateColorAsState(
         targetValue = when {
+            hasWarning -> Color(0xFFF59E0B)
             snappedToClose -> Color(0xFF22C55E)
-            hasElevationWarning -> Color(0xFFF59E0B)
+            hasFloorLock && isProjectedContinuity -> Color(0xFF38BDF8)
             hasFloorLock -> Color(0xFFE8FF2A)
             else -> Color.White.copy(alpha = 0.7f)
         },
@@ -958,7 +965,7 @@ private fun BoxScope.ArCoreFloorReticle(
         label = "ar_reticle_color"
     )
     val scale by animateFloatAsState(
-        targetValue = if (hasFloorLock) 1.06f else 0.94f,
+        targetValue = if (hasFloorLock && !hasWarning) 1.06f else 0.94f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "ar_reticle_scale"
     )
@@ -990,20 +997,21 @@ private fun BoxScope.ArCoreFloorReticle(
         color = Color(0xDE0E1017),
         border = BorderStroke(0.8.dp, accent.copy(alpha = 0.65f))
     ) {
-        val label = if (hasFloorLock && distanceMeters != null) {
+        val label = if (hasFloorLock && !hasWarning && distanceMeters != null) {
+            val continuityTag = if (isProjectedContinuity) " · Continuità" else ""
             val snapTag = when {
                 snappedToClose -> " · Chiudi"
                 snappedAngleDeg != null -> " · ${snappedAngleDeg}°"
                 else -> ""
             }
-            "${RoomGeometryEngine.formatLength(distanceMeters, unitSystem)}$snapTag"
+            "${RoomGeometryEngine.formatLength(distanceMeters, unitSystem)}$continuityTag$snapTag"
         } else {
             hintText
         }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (hasFloorLock || hasElevationWarning) accent else Color.White,
+            color = if (hasFloorLock || hasWarning) accent else Color.White,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
         )

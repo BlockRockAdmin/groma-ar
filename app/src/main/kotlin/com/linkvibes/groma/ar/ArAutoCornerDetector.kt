@@ -73,7 +73,7 @@ object ArAutoCornerDetector {
 
     // Corner intersection thresholds
     private const val MIN_CORNER_SIN_ANGLE = 0.50f // sin(30°) -> 30°..150° wall meetings
-    private const val MAX_CORNER_EXTENSION_METERS = 1.35f
+    private const val MAX_CORNER_EXTENSION_METERS = 2.00f
     private const val MIN_CLOSED_ROOM_AREA_SQM = 0.50f
 
     fun detect(
