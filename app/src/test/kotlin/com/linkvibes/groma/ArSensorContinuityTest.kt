@@ -30,8 +30,8 @@ class ArSensorContinuityTest {
         assertTrue(guard.canBridgeBriefTrackingPause(900L))
         assertFalse(guard.canBridgeBriefTrackingPause(2500L))
 
-        // Fast pan at 85 deg/s -> warn & pause wall updates
-        val fast = guard.onAngularSpeedDegPerSec(85f, nowMs = 1050L)
+        // Fast pan at 105 deg/s -> warn & pause wall updates
+        val fast = guard.onAngularSpeedDegPerSec(105f, nowMs = 1050L)
         assertEquals(MotionStabilityState.FAST_TURN, fast.state)
         assertFalse(fast.allowWallMapUpdates)
         assertFalse(fast.allowOccludedFloorProjection)

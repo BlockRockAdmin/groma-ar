@@ -35,10 +35,10 @@ data class MotionGuardSnapshot(
  * Thread-safe gyroscope angular-velocity filter with hysteresis cooldown after abrupt movements.
  */
 class GyroMotionGuard(
-    private val fastTurnThresholdDegPerSec: Float = 65f,
-    private val abruptJerkThresholdDegPerSec: Float = 130f,
-    private val recoveryThresholdDegPerSec: Float = 45f,
-    private val jerkCooldownMs: Long = 450L,
+    private val fastTurnThresholdDegPerSec: Float = 80f,
+    private val abruptJerkThresholdDegPerSec: Float = 150f,
+    private val recoveryThresholdDegPerSec: Float = 55f,
+    private val jerkCooldownMs: Long = 350L,
     private val maxPauseBridgeMs: Long = 2000L
 ) {
     private val lock = Any()
