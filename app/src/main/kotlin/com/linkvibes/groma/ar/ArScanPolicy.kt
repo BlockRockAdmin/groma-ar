@@ -118,7 +118,8 @@ object ArScanSessionGuard {
 /**
  * Rebuilds the room's 2D corner list from live ARCore Anchor poses, preserving exact cm-rounded
  * Anchor coordinates when [snap90Enabled] is false, or applying architectural angle snapping
- * non-destructively without prematurely closing distinct Anchors into corner #0.
+ * strictly relative to the first wall's orientation (independent of ARCore world axes) without
+ * prematurely closing distinct Anchors into corner #0.
  */
 fun rebuildCornersFromAnchors(
     anchorPoints: List<Point2D>,
@@ -132,7 +133,8 @@ fun rebuildCornersFromAnchors(
             candidate = raw,
             existingCorners = result,
             snapEnabled = true,
-            closeSnapMeters = 0f
+            closeSnapMeters = 0f,
+            relativeToFirstWall = true
         )
         result.add(snap.point)
     }

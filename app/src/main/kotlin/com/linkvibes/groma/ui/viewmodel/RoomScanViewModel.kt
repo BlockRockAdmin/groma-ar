@@ -423,7 +423,12 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
 
             val hit = frameState.floorHit
             val previewSnap = hit?.let {
-                RoomGeometryEngine.snapCorner(it.floorPoint, updatedCorners, s.snap90Enabled)
+                RoomGeometryEngine.snapCorner(
+                    candidate = it.floorPoint,
+                    existingCorners = updatedCorners,
+                    snapEnabled = s.snap90Enabled,
+                    relativeToFirstWall = true
+                )
             }
             val maxRealDepth = maxOf(s.realDepthSamplesCount, frameState.realDepthSamples)
             state.copy(
@@ -449,7 +454,12 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                 s.corners
             }
             val previewSnap = s.arLive.floorHit?.let {
-                RoomGeometryEngine.snapCorner(it.floorPoint, updatedCorners, nextSnapEnabled)
+                RoomGeometryEngine.snapCorner(
+                    candidate = it.floorPoint,
+                    existingCorners = updatedCorners,
+                    snapEnabled = nextSnapEnabled,
+                    relativeToFirstWall = true
+                )
             }
             state.copy(
                 scan = s.copy(
@@ -477,7 +487,12 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { state ->
             val s = state.scan
             if (s.mode != ScannerMode.ARCORE || s.isClosed) return@update state
-            val snap = RoomGeometryEngine.snapCorner(rawPoint, s.corners, s.snap90Enabled)
+            val snap = RoomGeometryEngine.snapCorner(
+                candidate = rawPoint,
+                existingCorners = s.corners,
+                snapEnabled = s.snap90Enabled,
+                relativeToFirstWall = true
+            )
             if (snap.snappedToClose && s.corners.size >= 3) {
                 return@update state.copy(
                     scan = s.copy(isClosed = true),

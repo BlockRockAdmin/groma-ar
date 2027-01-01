@@ -15,6 +15,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 class ArScanPolicyTest {
 
@@ -193,8 +196,58 @@ class ArScanPolicyTest {
         )
         val snapped = rebuildCornersFromAnchors(anchors, snap90Enabled = true)
         assertEquals(4, snapped.size)
-        assertEquals(0.00f, snapped[1].y, 0.02f)
-        assertEquals(4.00f, snapped[2].x, 0.02f)
+        // First wall direction is preserved (not forced onto ARCore world X axis)
+        assertEquals(Point2D(4.00f, 0.08f), snapped[1])
+        val angles = RoomGeometryEngine.cornerAnglesDeg(snapped)
+        angles.forEach { angle ->
+            assertEquals(90.0f, angle, 1.0f)
+        }
+    }
+
+    @Test
+    fun arSnap90RelativeToFirstWall_preservesDimensionsOnRotatedRoom_5_10_12Degrees() {
+        // 4.0 m x 3.0 m room rotated by 5, 10, and 12 degrees relative to ARCore world axes,
+        // with realistic 2 cm measurement noise on every corner.
+        val baseRoom = listOf(
+            Point2D(0.0f, 0.0f),
+            Point2D(4.0f, 0.0f),
+            Point2D(4.0f, 3.0f),
+            Point2D(0.0f, 3.0f)
+        )
+        val noise = listOf(
+            Point2D(0.015f, -0.012f),
+            Point2D(-0.014f, 0.014f),
+            Point2D(0.016f, 0.012f),
+            Point2D(-0.012f, -0.015f)
+        )
+
+        for (deg in listOf(5.0, 10.0, 12.0)) {
+            val rad = deg * PI / 180.0
+            val c = cos(rad)
+            val s = sin(rad)
+            val rotatedAnchors = baseRoom.mapIndexed { idx, p ->
+                val rx = (p.x * c - p.y * s).toFloat() + noise[idx].x
+                val ry = (p.x * s + p.y * c).toFloat() + noise[idx].y
+                Point2D(rx, ry)
+            }
+
+            val snapped = rebuildCornersFromAnchors(rotatedAnchors, snap90Enabled = true)
+            assertEquals("Rotation $deg° must preserve all 4 corners", 4, snapped.size)
+
+            val lengths = RoomGeometryEngine.wallLengths(snapped, closed = true)
+            assertEquals("Rotation $deg° wall 1 (4 m)", 4.0f, lengths[0], 0.08f)
+            assertEquals("Rotation $deg° wall 2 (3 m)", 3.0f, lengths[1], 0.08f)
+            assertEquals("Rotation $deg° wall 3 (4 m)", 4.0f, lengths[2], 0.08f)
+            assertEquals("Rotation $deg° wall 4 (3 m)", 3.0f, lengths[3], 0.08f)
+
+            val area = RoomGeometryEngine.polygonArea(snapped)
+            assertEquals("Rotation $deg° area (12 m²)", 12.0f, area, 0.45f)
+
+            val angles = RoomGeometryEngine.cornerAnglesDeg(snapped)
+            angles.forEachIndexed { idx, angle ->
+                assertEquals("Rotation $deg° corner $idx angle", 90.0f, angle, 1.0f)
+            }
+        }
     }
 
     // --- ARCore Availability Mapping ---

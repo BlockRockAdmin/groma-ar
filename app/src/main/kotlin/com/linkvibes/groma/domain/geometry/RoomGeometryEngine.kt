@@ -166,14 +166,21 @@ object RoomGeometryEngine {
      * Architectural magnetic snapping:
      * 1) Closes polygon cleanly if near the first corner (>= 3 corners placed).
      * 2) Snaps wall angles to 0/45/90/135/180/225/270/315 deg within tolerance.
-     * 3) Aligns candidate X or Y to the first corner's axis when closing a rectangular/L-shaped room.
+     * 3) Aligns candidate to the first corner's axes when closing a rectangular/L-shaped room.
+     *
+     * When [relativeToFirstWall] is true (ARCore mode), the room's reference coordinate frame
+     * (u, v) is anchored to the first wall (corners[0] -> corners[1]) instead of ARCore's
+     * arbitrary world axes, preventing wall distortion when the room is rotated relative to the
+     * initial phone orientation. When false (Manual 2D drafting board), snapping aligns to the
+     * 2D grid axes.
      */
     fun snapCorner(
         candidate: Point2D,
         existingCorners: List<Point2D>,
         snapEnabled: Boolean,
         angleToleranceDeg: Float = 12f,
-        closeSnapMeters: Float = 0.30f
+        closeSnapMeters: Float = 0.30f,
+        relativeToFirstWall: Boolean = false
     ): SnapResult {
         if (existingCorners.isEmpty()) return SnapResult(roundToCm(candidate))
 
@@ -184,13 +191,46 @@ object RoomGeometryEngine {
 
         if (!snapEnabled) return SnapResult(roundToCm(candidate))
 
-        val prev = existingCorners.last()
-        val dx = candidate.x - prev.x
-        val dy = candidate.y - prev.y
-        val len = hypot(dx, dy)
-        if (len < 0.05f) return SnapResult(roundToCm(candidate))
+        // In ARCore mode, the second corner defines the room's reference wall direction and must
+        // never be rotated onto ARCore's arbitrary startup world axes.
+        if (relativeToFirstWall && existingCorners.size < 2) {
+            return SnapResult(roundToCm(candidate))
+        }
 
-        val rawDeg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI) + 360.0) % 360.0
+        val ux: Double
+        val uy: Double
+        if (relativeToFirstWall) {
+            val second = existingCorners[1]
+            val fx = (second.x - first.x).toDouble()
+            val fy = (second.y - first.y).toDouble()
+            val fLen = hypot(fx, fy)
+            if (fLen < 0.05) return SnapResult(roundToCm(candidate))
+            ux = fx / fLen
+            uy = fy / fLen
+        } else {
+            ux = 1.0
+            uy = 0.0
+        }
+        val vx = -uy
+        val vy = ux
+
+        val prev = existingCorners.last()
+        val prevRelX = (prev.x - first.x).toDouble()
+        val prevRelY = (prev.y - first.y).toDouble()
+        val prevU = prevRelX * ux + prevRelY * uy
+        val prevV = prevRelX * vx + prevRelY * vy
+
+        val candRelX = (candidate.x - first.x).toDouble()
+        val candRelY = (candidate.y - first.y).toDouble()
+        val candU = candRelX * ux + candRelY * uy
+        val candV = candRelX * vx + candRelY * vy
+
+        val du = candU - prevU
+        val dv = candV - prevV
+        val len = hypot(du, dv)
+        if (len < 0.05) return SnapResult(roundToCm(candidate))
+
+        val rawDeg = ((atan2(dv, du) * 180.0 / PI) + 360.0) % 360.0
         val snapTargets = intArrayOf(0, 45, 90, 135, 180, 225, 270, 315, 360)
         var bestSnap: Int? = null
         var bestDiff = Double.MAX_VALUE
@@ -202,29 +242,32 @@ object RoomGeometryEngine {
             }
         }
 
-        var snappedX = candidate.x
-        var snappedY = candidate.y
+        var snappedU = candU
+        var snappedV = candV
         if (bestSnap != null) {
             val rad = bestSnap * PI / 180.0
-            snappedX = (prev.x + len * cos(rad)).toFloat()
-            snappedY = (prev.y + len * sin(rad)).toFloat()
+            snappedU = prevU + len * cos(rad)
+            snappedV = prevV + len * sin(rad)
         }
 
-        // Axis closure alignment with first vertex for crisp 90-degree final walls
+        // Axis closure alignment with first vertex (0, 0) in the room's own (u, v) frame
         var aligned = false
         if (existingCorners.size >= 2) {
-            if (abs(snappedX - first.x) <= 0.16f && (bestSnap == 0 || bestSnap == 180 || bestSnap == null)) {
-                snappedX = first.x
+            if (abs(snappedU) <= 0.16 && (bestSnap == 0 || bestSnap == 180 || bestSnap == null)) {
+                snappedU = 0.0
                 aligned = true
             }
-            if (abs(snappedY - first.y) <= 0.16f && (bestSnap == 90 || bestSnap == 270 || bestSnap == null)) {
-                snappedY = first.y
+            if (abs(snappedV) <= 0.16 && (bestSnap == 90 || bestSnap == 270 || bestSnap == null)) {
+                snappedV = 0.0
                 aligned = true
             }
         }
 
+        val worldX = (first.x + snappedU * ux + snappedV * vx).toFloat()
+        val worldY = (first.y + snappedU * uy + snappedV * vy).toFloat()
+
         return SnapResult(
-            point = roundToCm(Point2D(snappedX, snappedY)),
+            point = roundToCm(Point2D(worldX, worldY)),
             snappedToClose = false,
             snappedAngleDeg = bestSnap,
             alignedToFirstAxis = aligned
