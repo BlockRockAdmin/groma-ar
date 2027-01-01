@@ -21,7 +21,8 @@ import java.io.File
 
 class ProjectRepository(context: Context) {
 
-    private val storageFile = File(context.filesDir, "groma_projects_v1.json")
+    private val appContext = context.applicationContext
+    private val storageFile = File(appContext.filesDir, "groma_projects_v1.json")
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
@@ -63,6 +64,10 @@ class ProjectRepository(context: Context) {
     }
 
     suspend fun deleteProject(projectId: String) {
+        val removed = _projects.value.firstOrNull { it.id == projectId }
+        removed?.rooms?.forEach { room ->
+            FloorPlanStorage.deleteFloorPlanFile(appContext, room.backgroundPlan?.imageFileName)
+        }
         val updated = _projects.value.filterNot { it.id == projectId }
         val safe = if (updated.isEmpty()) listOf(createDemoApartment()) else updated
         _projects.value = safe
@@ -100,6 +105,8 @@ class ProjectRepository(context: Context) {
 
     suspend fun deleteRoomFromProject(projectId: String, roomId: String) {
         val project = _projects.value.firstOrNull { it.id == projectId } ?: return
+        val target = project.rooms.firstOrNull { it.id == roomId }
+        FloorPlanStorage.deleteFloorPlanFile(appContext, target?.backgroundPlan?.imageFileName)
         val updatedProject = project.copy(
             rooms = project.rooms.filterNot { it.id == roomId },
             updatedAtMillis = System.currentTimeMillis()
@@ -107,7 +114,12 @@ class ProjectRepository(context: Context) {
         upsertProject(updatedProject)
     }
 
-    fun exportProjectJson(project: HouseProject): String = json.encodeToString(project)
+    /**
+     * Serializes [project] for JSON export, stripping any local background floor plan file
+     * references so private local image files are never embedded or referenced in exported JSON.
+     */
+    fun exportProjectJson(project: HouseProject): String =
+        serializeProjectForExport(project, json)
 
     private suspend fun persist(list: List<HouseProject>) = withContext(Dispatchers.IO) {
         runCatching {
@@ -116,6 +128,19 @@ class ProjectRepository(context: Context) {
     }
 
     companion object {
+        fun serializeProjectForExport(
+            project: HouseProject,
+            formatter: Json = Json {
+                prettyPrint = true
+                ignoreUnknownKeys = true
+                encodeDefaults = true
+            }
+        ): String {
+            val sanitized = project.copy(
+                rooms = project.rooms.map { it.copy(backgroundPlan = null) }
+            )
+            return formatter.encodeToString(sanitized)
+        }
         /**
          * Realistic, architecturally aligned 5-room Italian apartment (73.8 m², 9.0m x 8.2m footprint)
          * so 2D CAD Blueprint, 3D Dollhouse, and OBJ/SVG exports shine immediately on first launch.

@@ -87,6 +87,15 @@ enum class RoomCategory(
 }
 
 @Serializable
+data class FloorPlanReference(
+    val imageFileName: String,
+    val imageWidthPx: Int,
+    val imageHeightPx: Int,
+    val metersPerPixel: Float,
+    val opacity: Float = 0.55f
+)
+
+@Serializable
 data class RoomModel(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -100,7 +109,8 @@ data class RoomModel(
     val furniture: List<FurnitureItem> = emptyList(),
     val scannedWithArCore: Boolean = false,
     val depthSamplesCount: Int = 0,
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val backgroundPlan: FloorPlanReference? = null
 )
 
 @Serializable

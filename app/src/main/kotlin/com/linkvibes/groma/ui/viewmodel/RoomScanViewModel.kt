@@ -13,9 +13,11 @@ import com.linkvibes.groma.ar.rebuildCornersFromAnchors
 import com.linkvibes.groma.data.ExportFormat
 import com.linkvibes.groma.data.ExportManager
 import com.linkvibes.groma.data.ExportResult
+import com.linkvibes.groma.data.FloorPlanStorage
 import com.linkvibes.groma.data.ProjectRepository
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.geometry.RoomMeshBuilder
+import com.linkvibes.groma.domain.model.FloorPlanReference
 import com.linkvibes.groma.domain.model.HouseProject
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.OpeningType
@@ -46,6 +48,12 @@ enum class ScannerMode(val labelIt: String) {
     MANUAL("Disegno Manuale")
 }
 
+data class FloorPlanOverlayState(
+    val reference: FloorPlanReference,
+    val visible: Boolean = true,
+    val opacity: Float = reference.opacity
+)
+
 data class ActiveScanState(
     val roomName: String = "Nuova Stanza",
     val category: RoomCategory = RoomCategory.LIVING,
@@ -63,7 +71,8 @@ data class ActiveScanState(
     val arPreviewSnap: SnapResult? = null,
     val arCornerCount: Int = 0,
     val realDepthSamplesCount: Int = 0,
-    val hasAutoDetectedCorners: Boolean = false
+    val hasAutoDetectedCorners: Boolean = false,
+    val floorPlanOverlay: FloorPlanOverlayState? = null
 )
 
 data class RoomScanUiState(
@@ -938,7 +947,66 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setManualFloorPlanOverlay(reference: FloorPlanReference) {
+        val oldFile = _uiState.value.scan.floorPlanOverlay?.reference?.imageFileName
+        if (oldFile != null && oldFile != reference.imageFileName) {
+            FloorPlanStorage.deleteFloorPlanFile(getApplication(), oldFile)
+        }
+        _uiState.update { state ->
+            state.copy(
+                scan = state.scan.copy(
+                    floorPlanOverlay = FloorPlanOverlayState(
+                        reference = reference,
+                        visible = true,
+                        opacity = reference.opacity
+                    )
+                ),
+                statusBanner = "Pianta caricata: griglia a precisione 1 cm attiva"
+            )
+        }
+    }
+
+    fun toggleFloorPlanOverlayVisibility() {
+        _uiState.update { state ->
+            val current = state.scan.floorPlanOverlay ?: return@update state
+            state.copy(
+                scan = state.scan.copy(
+                    floorPlanOverlay = current.copy(visible = !current.visible)
+                )
+            )
+        }
+    }
+
+    fun setFloorPlanOverlayOpacity(opacity: Float) {
+        val clamped = opacity.coerceIn(0.15f, 0.95f)
+        _uiState.update { state ->
+            val current = state.scan.floorPlanOverlay ?: return@update state
+            state.copy(
+                scan = state.scan.copy(
+                    floorPlanOverlay = current.copy(opacity = clamped)
+                )
+            )
+        }
+    }
+
+    fun removeManualFloorPlanOverlay() {
+        val fileToDelete = _uiState.value.scan.floorPlanOverlay?.reference?.imageFileName
+        FloorPlanStorage.deleteFloorPlanFile(getApplication(), fileToDelete)
+        _uiState.update { state ->
+            state.copy(
+                scan = state.scan.copy(floorPlanOverlay = null),
+                statusBanner = "Pianta di sfondo rimossa"
+            )
+        }
+    }
+
+    fun showTransientMessage(message: String) {
+        _uiState.update { it.copy(statusBanner = message) }
+    }
+
     fun resetScan() {
+        val unsavedPlanFile = _uiState.value.scan.floorPlanOverlay?.reference?.imageFileName
+        FloorPlanStorage.deleteFloorPlanFile(getApplication(), unsavedPlanFile)
         _uiState.update { state ->
             val nextIdx = (state.activeProject?.rooms?.size ?: 0) + 1
             state.copy(
@@ -988,6 +1056,9 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         } else {
             "Stanza ${(state.activeProject?.rooms?.size ?: 0) + 1}"
         }
+        val savedPlanRef = s.floorPlanOverlay?.let { ov ->
+            ov.reference.copy(opacity = ov.opacity)
+        }
         val newRoom = RoomModel(
             name = s.roomName.trim().ifBlank { defaultName },
             category = s.category,
@@ -995,7 +1066,8 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             ceilingHeightMeters = s.ceilingHeightMeters,
             openings = s.openings,
             scannedWithArCore = isRealArScan,
-            depthSamplesCount = realDepth
+            depthSamplesCount = realDepth,
+            backgroundPlan = savedPlanRef
         )
         viewModelScope.launch {
             repository.addRoomToProject(projectId, newRoom)

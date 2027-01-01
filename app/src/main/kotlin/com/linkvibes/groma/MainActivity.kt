@@ -211,6 +211,11 @@ private fun RoomScanApp(
                     onSelectGuideMode = viewModel::selectGuideMode,
                     onSelectMode = viewModel::selectScannerMode,
                     onSetCeilingHeight = viewModel::setScanCeilingHeight,
+                    onSetManualFloorPlan = viewModel::setManualFloorPlanOverlay,
+                    onToggleFloorPlanVisibility = viewModel::toggleFloorPlanOverlayVisibility,
+                    onSetFloorPlanOpacity = viewModel::setFloorPlanOverlayOpacity,
+                    onRemoveManualFloorPlan = viewModel::removeManualFloorPlanOverlay,
+                    onShowMessage = viewModel::showTransientMessage,
                     onSaveRoom = viewModel::saveScannedRoom,
                     onExitArScanner = { viewModel.selectTab(AppTab.PROJECTS) }
                 )

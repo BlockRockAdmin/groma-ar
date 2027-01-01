@@ -3,9 +3,12 @@ package com.linkvibes.groma.ui.screens
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Paint
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -46,10 +49,14 @@ import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.GetApp
 import androidx.compose.material.icons.outlined.GpsFixed
 import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.Window
 import androidx.compose.material3.AlertDialog
@@ -72,6 +79,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,10 +88,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
@@ -96,6 +106,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.google.ar.core.ArCoreApk
@@ -111,17 +123,27 @@ import com.linkvibes.groma.ar.MotionStabilityState
 import com.linkvibes.groma.ar.RaycastHitResult
 import com.linkvibes.groma.ar.evaluateClosingWall90Deviation
 import com.linkvibes.groma.ar.mergeManualAndAutoCorners
+import com.linkvibes.groma.data.FloorPlanLoadResult
+import com.linkvibes.groma.data.FloorPlanStorage
+import com.linkvibes.groma.data.PdfInspectResult
+import com.linkvibes.groma.domain.geometry.FloorPlanOverlayMath
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
+import com.linkvibes.groma.domain.model.FloorPlanReference
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
 import com.linkvibes.groma.domain.model.UnitSystem
+import com.linkvibes.groma.ui.components.FloorPlanCalibrationDialog
+import com.linkvibes.groma.ui.components.PdfPageSelectorDialog
 import com.linkvibes.groma.ui.components.SpatialSegmentedControl
 import com.linkvibes.groma.ui.components.springBounce
 import com.linkvibes.groma.ui.theme.SpatialColors
 import com.linkvibes.groma.ui.viewmodel.ActiveScanState
 import com.linkvibes.groma.ui.viewmodel.RoomScanUiState
 import com.linkvibes.groma.ui.viewmodel.ScannerMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -148,6 +170,11 @@ fun ArScannerScreen(
     onSelectGuideMode: (GuideMode) -> Unit,
     onSelectMode: (ScannerMode) -> Unit,
     onSetCeilingHeight: (Float) -> Unit,
+    onSetManualFloorPlan: (FloorPlanReference) -> Unit,
+    onToggleFloorPlanVisibility: () -> Unit,
+    onSetFloorPlanOpacity: (Float) -> Unit,
+    onRemoveManualFloorPlan: () -> Unit,
+    onShowMessage: (String) -> Unit,
     onSaveRoom: () -> Boolean,
     onExitArScanner: () -> Unit
 ) {
@@ -220,6 +247,11 @@ fun ArScannerScreen(
             onToggleSnap90 = onToggleSnap90,
             onSelectMode = onSelectMode,
             onSetCeilingHeight = onSetCeilingHeight,
+            onSetManualFloorPlan = onSetManualFloorPlan,
+            onToggleFloorPlanVisibility = onToggleFloorPlanVisibility,
+            onSetFloorPlanOpacity = onSetFloorPlanOpacity,
+            onRemoveManualFloorPlan = onRemoveManualFloorPlan,
+            onShowMessage = onShowMessage,
             onSaveRoom = { onSaveRoom() }
         )
     }
@@ -1776,15 +1808,79 @@ private fun ManualDrawingContent(
     onToggleSnap90: () -> Unit,
     onSelectMode: (ScannerMode) -> Unit,
     onSetCeilingHeight: (Float) -> Unit,
+    onSetManualFloorPlan: (FloorPlanReference) -> Unit,
+    onToggleFloorPlanVisibility: () -> Unit,
+    onSetFloorPlanOpacity: (Float) -> Unit,
+    onRemoveManualFloorPlan: () -> Unit,
+    onShowMessage: (String) -> Unit,
     onSaveRoom: () -> Unit
 ) {
+    val context = LocalContext.current
     val palette = SpatialColors.current
     val scan = state.scan
+    val overlay = scan.floorPlanOverlay
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
 
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
+
+    // Tappa A: Floor plan import & calibration states
+    var showImportSourceDialog by remember { mutableStateOf(false) }
+    var pendingPdfChoice by remember { mutableStateOf<Pair<Uri, Int>?>(null) }
+    var pendingCalibrationBitmap by remember { mutableStateOf<Pair<Bitmap, Boolean>?>(null) }
+    var loadedOverlayImage by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(overlay?.reference?.imageFileName) {
+        val fileName = overlay?.reference?.imageFileName
+        loadedOverlayImage = if (fileName != null) {
+            withContext(Dispatchers.IO) {
+                FloorPlanStorage.loadSavedFloorPlanBitmap(context, fileName)?.asImageBitmap()
+            }
+        } else {
+            null
+        }
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                FloorPlanStorage.loadImageFromUri(context, uri)
+            }
+            when (res) {
+                is FloorPlanLoadResult.Success -> pendingCalibrationBitmap = res.bitmap to false
+                is FloorPlanLoadResult.Error -> onShowMessage(res.messageIt)
+            }
+        }
+    }
+
+    val pdfPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            when (val inspected = withContext(Dispatchers.IO) { FloorPlanStorage.inspectPdfPageCount(context, uri) }) {
+                is PdfInspectResult.Error -> onShowMessage(inspected.messageIt)
+                is PdfInspectResult.Success -> {
+                    if (inspected.pageCount == 1) {
+                        val rendered = withContext(Dispatchers.IO) {
+                            FloorPlanStorage.renderPdfPage(context, uri, pageIndex = 0)
+                        }
+                        when (rendered) {
+                            is FloorPlanLoadResult.Success -> pendingCalibrationBitmap = rendered.bitmap to false
+                            is FloorPlanLoadResult.Error -> onShowMessage(rendered.messageIt)
+                        }
+                    } else {
+                        pendingPdfChoice = uri to inspected.pageCount
+                    }
+                }
+            }
+        }
+    }
 
     val dimPaint = remember(palette.inkPrimary) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1819,7 +1915,7 @@ private fun ManualDrawingContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1880,6 +1976,119 @@ private fun ManualDrawingContent(
             }
         }
 
+        // Tappa A: «Carica pianta» bar + overlay transparency & show/hide controls
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 8.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = palette.surfacePure,
+            border = BorderStroke(0.6.dp, palette.hairline)
+        ) {
+            if (overlay == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Hai già una pianta su carta o PDF?",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.inkSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        modifier = Modifier.springBounce(onClick = { showImportSourceDialog = true }),
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.surfaceTinted,
+                        border = BorderStroke(0.8.dp, palette.spatialBlue.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Outlined.Image,
+                                contentDescription = null,
+                                tint = palette.spatialBlue,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Carica pianta",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.spatialBlue,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = onToggleFloorPlanVisibility,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            if (overlay.visible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                            contentDescription = if (overlay.visible) "Nascondi pianta" else "Mostra pianta",
+                            tint = if (overlay.visible) palette.spatialBlue else palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = "${(overlay.opacity * 100f).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.inkSecondary
+                    )
+                    Slider(
+                        value = overlay.opacity,
+                        onValueChange = onSetFloorPlanOpacity,
+                        valueRange = 0.15f..0.95f,
+                        enabled = overlay.visible,
+                        modifier = Modifier.weight(1f).height(24.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = palette.spatialBlue,
+                            activeTrackColor = palette.spatialBlue,
+                            inactiveTrackColor = palette.hairline
+                        )
+                    )
+                    Surface(
+                        modifier = Modifier.springBounce(onClick = { showImportSourceDialog = true }),
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.canvasBg
+                    ) {
+                        Text(
+                            text = "Cambia",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.inkPrimary,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onRemoveManualFloorPlan,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = "Rimuovi pianta",
+                            tint = Color(0xFFEF4444),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         if (canInstallArCore) {
             Surface(
                 modifier = Modifier
@@ -1923,32 +2132,56 @@ private fun ManualDrawingContent(
                     .clip(RoundedCornerShape(24.dp))
                     .pointerInput(Unit) {
                         detectTransformGestures { _, pan, gestureZoom, _ ->
-                            zoom = (zoom * gestureZoom).coerceIn(0.6f, 3.0f)
+                            zoom = (zoom * gestureZoom).coerceIn(0.4f, 5.0f)
                             panX += pan.x
                             panY += pan.y
                         }
                     }
-                    .pointerInput(zoom, panX, panY, scan.snap90Enabled, scan.isClosed) {
+                    .pointerInput(zoom, panX, panY, scan.snap90Enabled, scan.isClosed, overlay != null) {
                         detectTapGestures { tapOffset ->
                             if (scan.isClosed) return@detectTapGestures
-                            val pxPerMeter = 96f * zoom
+                            val pxPerMeter = FloorPlanOverlayMath.BASE_MANUAL_PX_PER_METER * zoom
                             val ox = size.width * 0.5f + panX
                             val oy = size.height * 0.5f + panY
                             val rawX = (tapOffset.x - ox) / pxPerMeter
                             val rawY = (tapOffset.y - oy) / pxPerMeter
-                            val gridX = (rawX * 10f).roundToInt() / 10f
-                            val gridY = (rawY * 10f).roundToInt() / 10f
+                            // Tappa A #6: 1 cm rounding when a floor plan is loaded, 10 cm otherwise
+                            val hasPlan = overlay != null
+                            val gridX = FloorPlanOverlayMath.snapManualGridCoordinate(rawX, hasPlan)
+                            val gridY = FloorPlanOverlayMath.snapManualGridCoordinate(rawY, hasPlan)
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onPlaceManualCorner(Point2D(gridX, gridY))
                         }
                     }
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val pxPerMeter = 96f * zoom
+                    val pxPerMeter = FloorPlanOverlayMath.BASE_MANUAL_PX_PER_METER * zoom
                     val ox = size.width * 0.5f + panX
                     val oy = size.height * 0.5f + panY
 
                     fun worldToPx(p: Point2D) = Offset(ox + p.x * pxPerMeter, oy + p.y * pxPerMeter)
+
+                    // Tappa A #5: Draw calibrated floor plan UNDER the metric grid, locked to zoom & pan
+                    val bgImg = loadedOverlayImage
+                    if (overlay != null && overlay.visible && bgImg != null) {
+                        val rect = FloorPlanOverlayMath.computeOverlayScreenRect(
+                            imageWidthPx = overlay.reference.imageWidthPx,
+                            imageHeightPx = overlay.reference.imageHeightPx,
+                            metersPerPixel = overlay.reference.metersPerPixel,
+                            pxPerMeter = pxPerMeter,
+                            originX = ox,
+                            originY = oy
+                        )
+                        drawImage(
+                            image = bgImg,
+                            dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
+                            dstSize = IntSize(
+                                rect.width.roundToInt().coerceAtLeast(1),
+                                rect.height.roundToInt().coerceAtLeast(1)
+                            ),
+                            alpha = overlay.opacity
+                        )
+                    }
 
                     // Metric drafting grid (0.5m minor, 1.0m major)
                     val stepHalf = pxPerMeter * 0.5f
@@ -2043,6 +2276,7 @@ private fun ManualDrawingContent(
                     border = BorderStroke(0.6.dp, palette.hairline)
                 ) {
                     val hint = when {
+                        scan.corners.isEmpty() && overlay != null -> "Pianta attiva (precisione 1 cm) · Tocca gli angoli"
                         scan.corners.isEmpty() -> "Tocca la griglia (1 quadrato = 1 m) per fissare il 1° angolo"
                         scan.isClosed -> "Perimetro chiuso · ${RoomGeometryEngine.formatArea(liveArea, state.unitSystem)}"
                         scan.corners.size >= 3 -> "${RoomGeometryEngine.formatArea(liveArea, state.unitSystem)} · Tocca il punto verde per chiudere"
@@ -2075,6 +2309,117 @@ private fun ManualDrawingContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
+        )
+    }
+
+    // Tappa A: Source picker dialog (Photo Picker for images, OpenDocument for PDFs — zero permissions!)
+    if (showImportSourceDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportSourceDialog = false },
+            containerColor = palette.surfacePure,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Carica pianta di riferimento", color = palette.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Scegli una foto della planimetria oppure un documento PDF locale. L'immagine resta salvata solo sul telefono e non viene inclusa nell'export JSON.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkSecondary
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .springBounce(onClick = {
+                                showImportSourceDialog = false
+                                imagePickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }),
+                        shape = RoundedCornerShape(16.dp),
+                        color = palette.surfaceTinted
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Image, contentDescription = null, tint = palette.spatialBlue)
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text("Immagine o Foto", style = MaterialTheme.typography.titleSmall, color = palette.inkPrimary, fontWeight = FontWeight.Bold)
+                                Text("Apre il Photo Picker di Android (EXIF + raddrizzamento)", style = MaterialTheme.typography.labelSmall, color = palette.inkSecondary)
+                            }
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .springBounce(onClick = {
+                                showImportSourceDialog = false
+                                pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                            }),
+                        shape = RoundedCornerShape(16.dp),
+                        color = palette.canvasBg,
+                        border = BorderStroke(0.6.dp, palette.hairline)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, tint = palette.warmOak)
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text("Documento PDF", style = MaterialTheme.typography.titleSmall, color = palette.inkPrimary, fontWeight = FontWeight.Bold)
+                                Text("Scegli la pagina e imposta la scala metrica", style = MaterialTheme.typography.labelSmall, color = palette.inkSecondary)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showImportSourceDialog = false }) {
+                    Text("Annulla", color = palette.inkSecondary)
+                }
+            }
+        )
+    }
+
+    // Tappa A: Multi-page PDF selector
+    pendingPdfChoice?.let { (pdfUri, pageCount) ->
+        PdfPageSelectorDialog(
+            pdfUri = pdfUri,
+            pageCount = pageCount,
+            onDismiss = { pendingPdfChoice = null },
+            onPageSelected = { pageIndex ->
+                pendingPdfChoice = null
+                scope.launch {
+                    val rendered = withContext(Dispatchers.IO) {
+                        FloorPlanStorage.renderPdfPage(context, pdfUri, pageIndex = pageIndex)
+                    }
+                    when (rendered) {
+                        is FloorPlanLoadResult.Success -> pendingCalibrationBitmap = rendered.bitmap to false
+                        is FloorPlanLoadResult.Error -> onShowMessage(rendered.messageIt)
+                    }
+                }
+            }
+        )
+    }
+
+    // Tappa A: Full-screen 2-step calibration wizard (4-corner polyToPoly straighten + 2-point scale)
+    pendingCalibrationBitmap?.let { (bmp, skipRectify) ->
+        FloorPlanCalibrationDialog(
+            initialBitmap = bmp,
+            skipRectifyByDefault = skipRectify,
+            unitSystem = state.unitSystem,
+            onDismiss = { pendingCalibrationBitmap = null },
+            onError = onShowMessage,
+            onCompleted = { reference ->
+                pendingCalibrationBitmap = null
+                zoom = 1f
+                panX = 0f
+                panY = 0f
+                onSetManualFloorPlan(reference)
+            }
         )
     }
 }
