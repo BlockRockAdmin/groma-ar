@@ -5,6 +5,17 @@
 - **Showcase Web:** https://linkvibes.netlify.app/groma/
 - **Privacy Policy (Google Play):** https://linkvibes.netlify.app/groma/privacy/
 - **Autore:** Alessandro Lupi ([LinkVibes](https://linkvibes.netlify.app/))
+- **Stato:** in sviluppo, non ancora sul Play Store
+
+![Groma: rilievo angoli con ARCore, planimetrie 2D e modelli 3D](store-assets/feature-graphic-1024x500.png)
+
+## Schermate
+
+| Planimetria 2D | Modello 3D, tema chiaro | Modello 3D, tema scuro |
+|:---:|:---:|:---:|
+| <img src="docs/immagini/planimetria-2d.png" alt="Planimetria quotata di un soggiorno di 5,60 per 4,40 metri, con porte e finestre" width="240"> | <img src="docs/immagini/modello-3d-chiaro.png" alt="Modello 3D di un appartamento di cinque stanze, tema chiaro" width="240"> | <img src="docs/immagini/modello-3d-scuro.png" alt="Lo stesso appartamento in 3D, tema scuro" width="240"> |
+
+Le schermate mostrano l'appartamento di esempio incluso nell'app, non un rilievo reale. Quella del rilievo con ARCore arriverà dopo la prova su un telefono vero.
 
 ---
 
