@@ -89,9 +89,11 @@ import com.linkvibes.groma.ar.ArCoreCameraView
 import com.linkvibes.groma.ar.ArCoreLiveFrameState
 import com.linkvibes.groma.ar.ArCoreSupportStatus
 import com.linkvibes.groma.ar.ArSessionCommandBus
+import com.linkvibes.groma.ar.AutoMergeResult
 import com.linkvibes.groma.ar.MotionStabilityState
-import com.linkvibes.groma.ar.selectNewAutoCornersForMerge
+import com.linkvibes.groma.ar.mergeManualAndAutoCorners
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
+import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
 import com.linkvibes.groma.domain.model.UnitSystem
@@ -112,7 +114,7 @@ fun ArScannerScreen(
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
-    onAutoCornersAppended: (List<Point2D>, Float) -> Unit,
+    onAutoCornersMerged: (List<Point2D>, List<Opening>, Float, Boolean) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
     onCloseArPerimeter: () -> Unit,
     onPlaceManualCorner: (Point2D) -> Unit,
@@ -122,7 +124,7 @@ fun ArScannerScreen(
     onToggleSnap90: () -> Unit,
     onSelectMode: (ScannerMode) -> Unit,
     onSetCeilingHeight: (Float) -> Unit,
-    onSaveRoom: () -> Unit
+    onSaveRoom: () -> Boolean
 ) {
     val context = LocalContext.current
     val scan = state.scan
@@ -153,7 +155,7 @@ fun ArScannerScreen(
                 onArCoreFrameUpdate = onArCoreFrameUpdate,
                 onAnchorCornerAdded = onAnchorCornerAdded,
                 onAutoCornersApplied = onAutoCornersApplied,
-                onAutoCornersAppended = onAutoCornersAppended,
+                onAutoCornersMerged = onAutoCornersMerged,
                 onAnchorPlaceRejected = onAnchorPlaceRejected,
                 onCloseArPerimeter = onCloseArPerimeter,
                 onAddOpening = onAddOpening,
@@ -187,7 +189,7 @@ fun ArScannerScreen(
             onToggleSnap90 = onToggleSnap90,
             onSelectMode = onSelectMode,
             onSetCeilingHeight = onSetCeilingHeight,
-            onSaveRoom = onSaveRoom
+            onSaveRoom = { onSaveRoom() }
         )
     }
 }
@@ -278,7 +280,7 @@ private fun LiveArCoreScannerContent(
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
-    onAutoCornersAppended: (List<Point2D>, Float) -> Unit,
+    onAutoCornersMerged: (List<Point2D>, List<Opening>, Float, Boolean) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
     onCloseArPerimeter: () -> Unit,
     onAddOpening: (OpeningType) -> Unit,
@@ -287,7 +289,7 @@ private fun LiveArCoreScannerContent(
     onToggleSnap90: () -> Unit,
     onSelectMode: (ScannerMode) -> Unit,
     onSetCeilingHeight: (Float) -> Unit,
-    onSaveRoom: () -> Unit
+    onSaveRoom: () -> Boolean
 ) {
     val palette = SpatialColors.current
     val haptics = LocalHapticFeedback.current
@@ -323,7 +325,7 @@ private fun LiveArCoreScannerContent(
                 }
             },
             onAutoCornersApplied = onAutoCornersApplied,
-            onAutoCornersAppended = onAutoCornersAppended,
+            onAutoCornersMerged = onAutoCornersMerged,
             onAnchorPlaceRejected = onAnchorPlaceRejected,
             modifier = Modifier.fillMaxSize()
         )
@@ -489,12 +491,22 @@ private fun LiveArCoreScannerContent(
         }
 
         // 5. Bottom ARCore Control Dock (Auto Wall-Corner Apply + Hybrid Manual Floor Hit)
-        val newAutoCorners = remember(scan.corners, live.autoDetectedCorners) {
-            selectNewAutoCornersForMerge(scan.corners, live.autoDetectedCorners)
+        val liveManualRef = scan.rawAnchorCorners.ifEmpty { scan.corners }
+        val previewMerge = remember(liveManualRef, scan.openings, live.autoDetectedCorners, live.autoLoopClosed) {
+            if (live.autoDetectedCorners.isEmpty()) {
+                null
+            } else {
+                mergeManualAndAutoCorners(
+                    manualCorners = liveManualRef,
+                    manualOpenings = scan.openings,
+                    autoCorners = live.autoDetectedCorners,
+                    autoLoopClosed = live.autoLoopClosed
+                )
+            }
         }
         val showAutoApplyBanner = !scan.isClosed &&
             live.autoDetectedCorners.isNotEmpty() &&
-            (scan.corners.isEmpty() || newAutoCorners.isNotEmpty())
+            (scan.corners.isEmpty() || previewMerge is AutoMergeResult.Success || live.autoDetectedCorners.size > scan.corners.size)
         val autoApplyLabel = when {
             scan.corners.isNotEmpty() || scan.openings.isNotEmpty() ->
                 "Unisci o applica ${live.autoDetectedCorners.size} angoli auto"
@@ -548,8 +560,9 @@ private fun LiveArCoreScannerContent(
             },
             onSetCeilingHeight = onSetCeilingHeight,
             onSaveRoom = {
-                commandBus.requestClearAnchors()
-                onSaveRoom()
+                if (onSaveRoom()) {
+                    commandBus.requestClearAnchors()
+                }
             },
             forceDarkDock = palette.isDark,
             modifier = Modifier
@@ -559,18 +572,34 @@ private fun LiveArCoreScannerContent(
         )
 
         pendingAutoApply?.let { pending ->
-            val mergeable = selectNewAutoCornersForMerge(scan.corners, pending.corners)
+            val manualRef = scan.rawAnchorCorners.ifEmpty { scan.corners }
+            val mergePlan = mergeManualAndAutoCorners(
+                manualCorners = manualRef,
+                manualOpenings = scan.openings,
+                autoCorners = pending.corners,
+                autoLoopClosed = pending.closePerimeter
+            )
             val openingsNote = if (scan.openings.isNotEmpty()) " e ${scan.openings.size} infissi" else ""
             AlertDialog(
                 onDismissRequest = { pendingAutoApply = null },
                 title = { Text("Come vuoi applicare gli angoli auto?") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Hai già ${scan.corners.size} angoli$openingsNote inseriti a mano. " +
-                                "Scegli \"Unisci\" per tenere i tuoi punti e aggiungere solo i nuovi angoli rilevati, " +
-                                "oppure \"Sostituisci\" per ripartire dai ${pending.corners.size} angoli auto."
-                        )
+                        when (mergePlan) {
+                            is AutoMergeResult.Success -> {
+                                Text(
+                                    text = "Hai già ${scan.corners.size} angoli$openingsNote inseriti a mano. " +
+                                        "\"Unisci (+${mergePlan.addedAutoCount})\" riordina i punti lungo il perimetro " +
+                                        "mantenendo i tuoi angoli e gli infissi, oppure \"Sostituisci tutto\" riparte dai ${pending.corners.size} angoli auto."
+                                )
+                            }
+                            is AutoMergeResult.Rejected -> {
+                                Text(
+                                    text = mergePlan.reasonIt,
+                                    color = Color(0xFFD97706)
+                                )
+                            }
+                        }
                         Text(
                             text = "Nota: controlla sempre gli angoli prima di salvare, perché un armadio alto a tutta parete può essere rilevato come muro.",
                             style = MaterialTheme.typography.bodySmall,
@@ -579,23 +608,30 @@ private fun LiveArCoreScannerContent(
                     }
                 },
                 confirmButton = {
-                    if (mergeable.isNotEmpty()) {
-                        Button(
-                            onClick = {
-                                commandBus.requestAppendAutoCorners(mergeable)
-                                pendingAutoApply = null
+                    when (mergePlan) {
+                        is AutoMergeResult.Success -> {
+                            Button(
+                                onClick = {
+                                    commandBus.requestMergeAutoCorners(
+                                        slots = mergePlan.slots,
+                                        remappedOpenings = mergePlan.remappedOpenings,
+                                        closePerimeter = mergePlan.shouldClosePerimeter
+                                    )
+                                    pendingAutoApply = null
+                                }
+                            ) {
+                                Text("Unisci (+${mergePlan.addedAutoCount})")
                             }
-                        ) {
-                            Text("Unisci (+${mergeable.size})")
                         }
-                    } else {
-                        Button(
-                            onClick = {
-                                commandBus.requestApplyAutoCorners(pending.corners, pending.closePerimeter)
-                                pendingAutoApply = null
+                        is AutoMergeResult.Rejected -> {
+                            Button(
+                                onClick = {
+                                    onAnchorPlaceRejected(mergePlan.reasonIt)
+                                    pendingAutoApply = null
+                                }
+                            ) {
+                                Text("Mantieni manuali")
                             }
-                        ) {
-                            Text("Sostituisci tutto")
                         }
                     }
                 },
@@ -604,15 +640,13 @@ private fun LiveArCoreScannerContent(
                         TextButton(onClick = { pendingAutoApply = null }) {
                             Text("Annulla")
                         }
-                        if (mergeable.isNotEmpty()) {
-                            TextButton(
-                                onClick = {
-                                    commandBus.requestApplyAutoCorners(pending.corners, pending.closePerimeter)
-                                    pendingAutoApply = null
-                                }
-                            ) {
-                                Text("Sostituisci tutto", color = Color(0xFFD97706))
+                        TextButton(
+                            onClick = {
+                                commandBus.requestApplyAutoCorners(pending.corners, pending.closePerimeter)
+                                pendingAutoApply = null
                             }
+                        ) {
+                            Text("Sostituisci tutto", color = Color(0xFFD97706))
                         }
                     }
                 }

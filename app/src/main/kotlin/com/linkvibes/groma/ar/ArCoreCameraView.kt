@@ -32,6 +32,7 @@ import com.google.ar.core.Plane
 import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
+import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.Point2D
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -50,7 +51,11 @@ sealed interface ArAnchorCommand {
     data object UndoLast : ArAnchorCommand
     data object ClearAll : ArAnchorCommand
     data class ApplyAutoCorners(val corners: List<Point2D>, val closePerimeter: Boolean) : ArAnchorCommand
-    data class AppendAutoCorners(val newCorners: List<Point2D>) : ArAnchorCommand
+    data class MergeAutoCorners(
+        val slots: List<MergedCornerSlot>,
+        val remappedOpenings: List<Opening>,
+        val closePerimeter: Boolean
+    ) : ArAnchorCommand
 }
 
 /**
@@ -78,9 +83,13 @@ class ArSessionCommandBus {
         }
     }
 
-    fun requestAppendAutoCorners(newCorners: List<Point2D>) {
-        if (newCorners.isNotEmpty()) {
-            queue.add(ArAnchorCommand.AppendAutoCorners(newCorners))
+    fun requestMergeAutoCorners(
+        slots: List<MergedCornerSlot>,
+        remappedOpenings: List<Opening>,
+        closePerimeter: Boolean
+    ) {
+        if (slots.isNotEmpty()) {
+            queue.add(ArAnchorCommand.MergeAutoCorners(slots, remappedOpenings, closePerimeter))
         }
     }
 }
@@ -103,7 +112,7 @@ fun ArCoreCameraView(
     onFrameState: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Unit,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
-    onAutoCornersAppended: (List<Point2D>, Float) -> Unit,
+    onAutoCornersMerged: (List<Point2D>, List<Opening>, Float, Boolean) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -115,7 +124,7 @@ fun ArCoreCameraView(
     val latestOnFrame = rememberUpdatedState(onFrameState)
     val latestOnAdded = rememberUpdatedState(onAnchorCornerAdded)
     val latestOnAutoApplied = rememberUpdatedState(onAutoCornersApplied)
-    val latestOnAutoAppended = rememberUpdatedState(onAutoCornersAppended)
+    val latestOnAutoMerged = rememberUpdatedState(onAutoCornersMerged)
     val latestOnRejected = rememberUpdatedState(onAnchorPlaceRejected)
 
     val controller = remember(context, commandBus) {
@@ -128,7 +137,7 @@ fun ArCoreCameraView(
             onFrameState = { latestOnFrame.value(it) },
             onAnchorCornerAdded = { pt, elevY -> latestOnAdded.value(pt, elevY) },
             onAutoCornersApplied = { pts, elevY, closed -> latestOnAutoApplied.value(pts, elevY, closed) },
-            onAutoCornersAppended = { pts, elevY -> latestOnAutoAppended.value(pts, elevY) },
+            onAutoCornersMerged = { pts, openings, elevY, closed -> latestOnAutoMerged.value(pts, openings, elevY, closed) },
             onAnchorPlaceRejected = { latestOnRejected.value(it) }
         )
     }
@@ -185,7 +194,7 @@ private class ArCoreGlController(
     private val onFrameState: (ArCoreLiveFrameState) -> Unit,
     private val onAnchorCornerAdded: (Point2D, Float) -> Unit,
     private val onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
-    private val onAutoCornersAppended: (List<Point2D>, Float) -> Unit,
+    private val onAutoCornersMerged: (List<Point2D>, List<Opening>, Float, Boolean) -> Unit,
     private val onAnchorPlaceRejected: (String) -> Unit
 ) : GLSurfaceView.Renderer {
 
@@ -588,42 +597,89 @@ private class ArCoreGlController(
                         }
                     }
                 }
-                is ArAnchorCommand.AppendAutoCorners -> {
+                is ArAnchorCommand.MergeAutoCorners -> {
                     val targetFloorY = effectiveFloorY
                     if (!isTracking || targetFloorY == null) {
                         mainHandler.post {
                             onAnchorPlaceRejected("Inquadra prima il pavimento per fissare la quota degli angoli rilevati.")
                         }
                     } else {
-                        val addedAnchors = mutableListOf<Anchor>()
-                        val addedPoints = mutableListOf<Point2D>()
+                        val reorderedAnchors = mutableListOf<Anchor>()
+                        val reorderedPoints = mutableListOf<Point2D>()
+                        val newlyCreatedAnchors = mutableListOf<Anchor>()
+                        var failed = false
                         synchronized(sessionLock) {
                             if (session === activeSession && isResumed) {
-                                for (pt in cmd.newCorners) {
-                                    val anchor = runCatching {
-                                        activeSession.createAnchor(Pose.makeTranslation(pt.x, targetFloorY, pt.y))
-                                    }.getOrNull()
-                                    if (anchor != null) {
-                                        addedAnchors.add(anchor)
-                                        val p = anchor.pose
-                                        addedPoints.add(Point2D(p.tx(), p.tz()))
+                                for (slot in cmd.slots) {
+                                    when (slot) {
+                                        is MergedCornerSlot.ExistingManual -> {
+                                            val existing = cornerAnchors.getOrNull(slot.manualIndex)
+                                            if (existing != null) {
+                                                reorderedAnchors.add(existing)
+                                                val p = existing.pose
+                                                reorderedPoints.add(Point2D(p.tx(), p.tz()))
+                                            } else {
+                                                val fallback = runCatching {
+                                                    activeSession.createAnchor(
+                                                        Pose.makeTranslation(slot.point.x, targetFloorY, slot.point.y)
+                                                    )
+                                                }.getOrNull()
+                                                if (fallback == null) {
+                                                    failed = true
+                                                    break
+                                                }
+                                                newlyCreatedAnchors.add(fallback)
+                                                reorderedAnchors.add(fallback)
+                                                val p = fallback.pose
+                                                reorderedPoints.add(Point2D(p.tx(), p.tz()))
+                                            }
+                                        }
+                                        is MergedCornerSlot.NewAuto -> {
+                                            val created = runCatching {
+                                                activeSession.createAnchor(
+                                                    Pose.makeTranslation(slot.point.x, targetFloorY, slot.point.y)
+                                                )
+                                            }.getOrNull()
+                                            if (created == null) {
+                                                failed = true
+                                                break
+                                            }
+                                            newlyCreatedAnchors.add(created)
+                                            reorderedAnchors.add(created)
+                                            val p = created.pose
+                                            reorderedPoints.add(Point2D(p.tx(), p.tz()))
+                                        }
                                     }
                                 }
-                                if (addedAnchors.isNotEmpty()) {
-                                    cornerAnchors.addAll(addedAnchors)
+                                if (!failed && reorderedAnchors.size == cmd.slots.size) {
+                                    val keptSet = reorderedAnchors.toSet()
+                                    for (old in cornerAnchors) {
+                                        if (old !in keptSet) runCatching { old.detach() }
+                                    }
+                                    cornerAnchors.clear()
+                                    cornerAnchors.addAll(reorderedAnchors)
                                     if (lastLockedFloorY == null) {
                                         lastLockedFloorY = targetFloorY
                                     }
+                                } else {
+                                    for (a in newlyCreatedAnchors) runCatching { a.detach() }
                                 }
+                            } else {
+                                failed = true
                             }
                         }
-                        if (addedPoints.isNotEmpty()) {
+                        if (!failed && reorderedPoints.size == cmd.slots.size) {
                             mainHandler.post {
-                                onAutoCornersAppended(addedPoints, targetFloorY)
+                                onAutoCornersMerged(
+                                    reorderedPoints,
+                                    cmd.remappedOpenings,
+                                    targetFloorY,
+                                    cmd.closePerimeter
+                                )
                             }
                         } else {
                             mainHandler.post {
-                                onAnchorPlaceRejected("Impossibile ancorare gli angoli aggiuntivi in questo frame: riprova.")
+                                onAnchorPlaceRejected("Impossibile unire gli angoli in questo frame: riprova.")
                             }
                         }
                     }

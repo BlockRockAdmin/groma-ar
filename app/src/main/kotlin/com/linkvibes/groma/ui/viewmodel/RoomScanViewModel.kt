@@ -511,6 +511,11 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                 relativeToFirstWall = true
             )
             if (snap.snappedToClose && s.corners.size >= 3) {
+                if (RoomGeometryEngine.hasSelfIntersection(s.corners, closed = true)) {
+                    return@update state.copy(
+                        statusBanner = "Perimetro incrociato: impossibile chiudere la stanza. Usa Annulla per correggere gli angoli."
+                    )
+                }
                 return@update state.copy(
                     scan = s.copy(isClosed = true),
                     statusBanner = "Perimetro chiuso su pavimento AR. Salva la stanza."
@@ -561,25 +566,44 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun onAutoCornersAppended(
-        appendedCorners: List<Point2D>,
-        floorElevationY: Float
+    fun onAutoCornersMerged(
+        mergedRawCorners: List<Point2D>,
+        remappedOpenings: List<Opening>,
+        floorElevationY: Float,
+        closePerimeter: Boolean
     ) {
         _uiState.update { state ->
             val s = state.scan
-            if (s.mode != ScannerMode.ARCORE || appendedCorners.isEmpty()) return@update state
-            val nextRaw = s.rawAnchorCorners + appendedCorners
-            val rebuilt = rebuildCornersFromAnchors(nextRaw, s.snap90Enabled)
+            if (s.mode != ScannerMode.ARCORE || mergedRawCorners.isEmpty()) return@update state
+            val candidateRebuilt = rebuildCornersFromAnchors(mergedRawCorners, s.snap90Enabled)
+            val willClose = closePerimeter && candidateRebuilt.size >= 3
+            val safeCorners = if (RoomGeometryEngine.hasSelfIntersection(candidateRebuilt, closed = willClose)) {
+                mergedRawCorners.map { RoomGeometryEngine.roundToCm(it) }
+            } else {
+                candidateRebuilt
+            }
+            if (RoomGeometryEngine.hasSelfIntersection(safeCorners, closed = willClose)) {
+                return@update state.copy(
+                    statusBanner = "Impossibile unire gli angoli: il perimetro risultante si auto-interseca."
+                )
+            }
+            val addedDelta = (mergedRawCorners.size - s.rawAnchorCorners.size).coerceAtLeast(0)
+            val msg = if (willClose) {
+                "Uniti +$addedDelta angoli auto (perimetro chiuso, punti e infissi conservati). Controlla prima di salvare."
+            } else {
+                "Uniti +$addedDelta angoli auto nell'ordine del perimetro (punti e infissi conservati). Controlla prima di salvare."
+            }
             state.copy(
                 scan = s.copy(
-                    corners = rebuilt,
-                    rawAnchorCorners = nextRaw,
-                    isClosed = false,
+                    corners = safeCorners,
+                    rawAnchorCorners = mergedRawCorners,
+                    openings = remappedOpenings,
+                    isClosed = willClose,
                     arFloorElevationY = floorElevationY,
-                    arCornerCount = nextRaw.size,
+                    arCornerCount = mergedRawCorners.size,
                     hasAutoDetectedCorners = true
                 ),
-                statusBanner = "Uniti +${appendedCorners.size} angoli auto mantenendo i tuoi punti e infissi. Controlla prima di salvare."
+                statusBanner = msg
             )
         }
     }
@@ -588,6 +612,11 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { state ->
             val s = state.scan
             if (s.mode != ScannerMode.ARCORE || s.isClosed || s.corners.size < 3) return@update state
+            if (RoomGeometryEngine.hasSelfIntersection(s.corners, closed = true)) {
+                return@update state.copy(
+                    statusBanner = "Perimetro incrociato: impossibile chiudere la stanza. Usa Annulla per correggere gli angoli."
+                )
+            }
             state.copy(
                 scan = s.copy(isClosed = true),
                 statusBanner = "Perimetro chiuso su pavimento AR. Salva la stanza."
@@ -608,6 +637,11 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             if (s.mode != ScannerMode.MANUAL || s.isClosed) return@update state
             val snap = RoomGeometryEngine.snapCorner(worldPoint, s.corners, s.snap90Enabled)
             if (snap.snappedToClose && s.corners.size >= 3) {
+                if (RoomGeometryEngine.hasSelfIntersection(s.corners, closed = true)) {
+                    return@update state.copy(
+                        statusBanner = "Perimetro incrociato: impossibile chiudere la stanza. Usa Annulla per correggere."
+                    )
+                }
                 return@update state.copy(
                     scan = s.copy(isClosed = true),
                     statusBanner = "Perimetro chiuso. Salva la stanza o aggiungi infissi."
@@ -690,13 +724,27 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun saveScannedRoom() {
+    fun saveScannedRoom(): Boolean {
         val state = _uiState.value
         val s = state.scan
-        val projectId = state.activeProject?.id ?: return
+        val projectId = state.activeProject?.id ?: return false
         if (s.corners.size < 3) {
             _uiState.update { it.copy(statusBanner = "Servono almeno 3 angoli per salvare la stanza.") }
-            return
+            return false
+        }
+        if (RoomGeometryEngine.hasSelfIntersection(s.corners, closed = true)) {
+            _uiState.update {
+                it.copy(
+                    statusBanner = "Impossibile salvare: il perimetro si auto-interseca. Usa Annulla o Reset per correggere gli angoli."
+                )
+            }
+            return false
+        }
+        if (RoomGeometryEngine.polygonArea(s.corners) < 0.10f) {
+            _uiState.update {
+                it.copy(statusBanner = "Impossibile salvare: superficie nulla o angoli allineati.")
+            }
+            return false
         }
         val bounds = RoomGeometryEngine.computeBounds(s.corners)
         val normalized = s.corners.map {
@@ -738,6 +786,7 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
+        return true
     }
 
     // --- Export & Share ---

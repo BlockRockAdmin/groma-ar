@@ -313,6 +313,87 @@ object RoomGeometryEngine {
     }
 
     /**
+     * Checks whether a polyline (when [closed] is false) or closed polygon (when [closed] is true)
+     * self-intersects (including non-adjacent edge crossings, collinear overlaps, and 180-degree
+     * adjacent fold-backs).
+     */
+    fun hasSelfIntersection(points: List<Point2D>, closed: Boolean = true): Boolean {
+        val n = points.size
+        if (n < 3) return false
+        val edgeCount = if (closed) n else n - 1
+        if (edgeCount < 2) return false
+
+        // Reject 180-degree fold-backs on consecutive edges (A -> B -> back onto AB)
+        val cornerCount = if (closed) n else n - 2
+        for (i in 0 until cornerCount) {
+            val a = points[i]
+            val b = points[(i + 1) % n]
+            val c = points[(i + 2) % n]
+            if (adjacentEdgesFoldBack(a, b, c)) return true
+        }
+
+        if (edgeCount < 3) return false
+
+        for (i in 0 until edgeCount) {
+            val a = points[i]
+            val b = points[(i + 1) % n]
+            for (j in i + 1 until edgeCount) {
+                val adjacent = (j == i + 1) || (closed && i == 0 && j == edgeCount - 1)
+                if (adjacent) continue
+                val c = points[j]
+                val d = points[(j + 1) % n]
+                if (segmentsIntersect(a, b, c, d)) return true
+            }
+        }
+        return false
+    }
+
+    private fun adjacentEdgesFoldBack(a: Point2D, b: Point2D, c: Point2D): Boolean {
+        val v1x = (a.x - b.x).toDouble()
+        val v1y = (a.y - b.y).toDouble()
+        val v2x = (c.x - b.x).toDouble()
+        val v2y = (c.y - b.y).toDouble()
+        val len1 = hypot(v1x, v1y)
+        val len2 = hypot(v2x, v2y)
+        if (len1 < 1e-4 || len2 < 1e-4) return true
+        val crossNorm = abs(v1x * v2y - v1y * v2x) / (len1 * len2)
+        val dotNorm = (v1x * v2x + v1y * v2y) / (len1 * len2)
+        return crossNorm <= 1e-3 && dotNorm > 0.999
+    }
+
+    private fun segmentsIntersect(a: Point2D, b: Point2D, c: Point2D, d: Point2D): Boolean {
+        val eps = 1e-5
+        val o1 = orient2d(a, b, c)
+        val o2 = orient2d(a, b, d)
+        val o3 = orient2d(c, d, a)
+        val o4 = orient2d(c, d, b)
+
+        if (((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) &&
+            ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))
+        ) {
+            return true
+        }
+        if (abs(o1) <= eps && pointOnSegmentBox(c, a, b)) return true
+        if (abs(o2) <= eps && pointOnSegmentBox(d, a, b)) return true
+        if (abs(o3) <= eps && pointOnSegmentBox(a, c, d)) return true
+        if (abs(o4) <= eps && pointOnSegmentBox(b, c, d)) return true
+        return false
+    }
+
+    private fun orient2d(a: Point2D, b: Point2D, c: Point2D): Double =
+        (b.x - a.x).toDouble() * (c.y - a.y).toDouble() -
+            (b.y - a.y).toDouble() * (c.x - a.x).toDouble()
+
+    private fun pointOnSegmentBox(p: Point2D, a: Point2D, b: Point2D): Boolean {
+        val eps = 1e-4f
+        val minX = minOf(a.x, b.x) - eps
+        val maxX = maxOf(a.x, b.x) + eps
+        val minY = minOf(a.y, b.y) - eps
+        val maxY = maxOf(a.y, b.y) + eps
+        return p.x in minX..maxX && p.y in minY..maxY
+    }
+
+    /**
      * Ensures polygon winding is counter-clockwise (positive signed area) for consistent 3D wall normals and ear-clipping.
      */
     fun ensureCounterClockwise(points: List<Point2D>): List<Point2D> {
