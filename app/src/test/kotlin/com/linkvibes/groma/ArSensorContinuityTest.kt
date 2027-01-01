@@ -1,8 +1,10 @@
 package com.linkvibes.groma
 
 import com.linkvibes.groma.ar.ArAutoCornerDetector
+import com.linkvibes.groma.ar.FloorRayProjectionResult
 import com.linkvibes.groma.ar.FloorRayProjector
 import com.linkvibes.groma.ar.GyroMotionGuard
+import com.linkvibes.groma.ar.MergedWallSegment
 import com.linkvibes.groma.ar.MotionStabilityState
 import com.linkvibes.groma.ar.PersistentWallMemory
 import com.linkvibes.groma.ar.RawVerticalPlaneObservation
@@ -10,19 +12,33 @@ import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Point2D
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.sqrt
 
 class ArSensorContinuityTest {
 
+    /**
+     * Simulates ARCore 1.47.0 `Session.getAllTrackables(Plane)` behavior: allocates a brand-new
+     * Java wrapper instance on every call (distinct System.identityHashCode), while equals/hashCode
+     * compare only the underlying native handle.
+     */
+    private class SimulatedArCorePlaneWrapper(
+        val nativeHandle: Long,
+        @Suppress("unused") val allocationFrame: Int
+    ) {
+        override fun equals(other: Any?): Boolean =
+            other is SimulatedArCorePlaneWrapper && other.nativeHandle == nativeHandle
+
+        override fun hashCode(): Int = nativeHandle.hashCode()
+    }
+
     @Test
     fun gyroMotionGuard_allowsContinuityWhenSmoothAndFreezesOnAbruptJerkWithCooldown() {
         val guard = GyroMotionGuard()
 
-        // Smooth pan at 25 deg/s -> full continuity & wall updates enabled
         val smooth = guard.onAngularSpeedDegPerSec(25f, nowMs = 1000L)
         assertEquals(MotionStabilityState.SMOOTH, smooth.state)
         assertTrue(smooth.allowWallMapUpdates)
@@ -30,25 +46,21 @@ class ArSensorContinuityTest {
         assertTrue(guard.canBridgeBriefTrackingPause(900L))
         assertFalse(guard.canBridgeBriefTrackingPause(2500L))
 
-        // Fast pan at 105 deg/s -> warn & pause wall updates
         val fast = guard.onAngularSpeedDegPerSec(105f, nowMs = 1050L)
         assertEquals(MotionStabilityState.FAST_TURN, fast.state)
         assertFalse(fast.allowWallMapUpdates)
         assertFalse(fast.allowOccludedFloorProjection)
         assertNotNull(fast.guidanceIt)
 
-        // Sudden jerk at 180 deg/s -> ABRUPT_JERK, continuity frozen
         val jerk = guard.onAngularSpeedDegPerSec(180f, nowMs = 1100L)
         assertEquals(MotionStabilityState.ABRUPT_JERK, jerk.state)
         assertFalse(jerk.allowWallMapUpdates)
         assertFalse(jerk.allowOccludedFloorProjection)
         assertFalse(guard.canBridgeBriefTrackingPause(200L))
 
-        // Still inside cooldown (200 ms later) -> remains ABRUPT_JERK even if instant speed drops
         val duringCooldown = guard.onAngularSpeedDegPerSec(10f, nowMs = 1300L)
         assertEquals(MotionStabilityState.ABRUPT_JERK, duringCooldown.state)
 
-        // After cooldown and sustained steady holding -> recovers cleanly to SMOOTH
         var recovered = guard.onAngularSpeedDegPerSec(5f, nowMs = 1600L)
         for (t in 1..10) {
             recovered = guard.onAngularSpeedDegPerSec(5f, nowMs = 1600L + t * 50L)
@@ -59,71 +71,176 @@ class ArSensorContinuityTest {
     }
 
     @Test
-    fun floorRayProjector_intersectsLockedFloorThroughOccludedCorner() {
-        // Camera at 1.40 m above floor (y = 0.0), tilted 45 deg downward along -Z
+    fun floorRayProjector_neverProjectsForFirstCorner() {
         val invSqrt2 = (1.0 / sqrt(2.0)).toFloat()
-        val hit = FloorRayProjector.projectCenterRayToFloor(
+        val result = FloorRayProjector.projectCenterRayToFloor(
+            camX = 0f, camY = 1.40f, camZ = 0f,
+            forwardX = 0f, forwardY = -invSqrt2, forwardZ = -invSqrt2,
+            lockedFloorY = 0f,
+            hasPlacedFirstCorner = false
+        )
+        assertTrue(result is FloorRayProjectionResult.Unavailable)
+    }
+
+    @Test
+    fun floorRayProjector_rejectsRayHittingWallBeforeFloor_140cmPhone3mWall10cmAboveFloor() {
+        // Exact PR #3 scenario: phone at 1.40 m, wall at x = 3.00 m (normal -X, lineOffset = -3.0),
+        // aiming 10 cm above the floor on the wall -> unobstructed floor hit would overshoot 23 cm
+        // beyond the wall (x = 3.23 m), so it MUST be rejected as BlockedByWall!
+        val wallAt3m = MergedWallSegment(
+            start = Point2D(3.0f, -2.0f),
+            end = Point2D(3.0f, 2.0f),
+            normalX = -1f,
+            normalZ = 0f,
+            lineOffset = -3.0f,
+            minS = -2.0f,
+            maxS = 2.0f,
+            observedWidthMeters = 4.0f
+        )
+
+        val blocked = FloorRayProjector.projectCenterRayToFloor(
+            camX = 0.0f,
+            camY = 1.40f,
+            camZ = 0.0f,
+            forwardX = 3.00f,
+            forwardY = -1.30f, // aims at (3.00, +0.10, 0.00): 10 cm above floor!
+            forwardZ = 0.0f,
+            lockedFloorY = 0.0f,
+            hasPlacedFirstCorner = true,
+            knownWalls = listOf(wallAt3m)
+        )
+        assertTrue("Ray hitting wall before floor must be rejected", blocked is FloorRayProjectionResult.BlockedByWall)
+        val wallBlock = blocked as FloorRayProjectionResult.BlockedByWall
+        assertTrue(wallBlock.wallDistanceMeters < wallBlock.floorDistanceMeters)
+
+        // Aiming at floor IN FRONT of the same wall (x = 2.60 m < 3.00 m) -> accepted without confirmation!
+        val acceptedInFront = FloorRayProjector.projectCenterRayToFloor(
+            camX = 0.0f,
+            camY = 1.40f,
+            camZ = 0.0f,
+            forwardX = 2.60f,
+            forwardY = -1.40f,
+            forwardZ = 0.0f,
+            lockedFloorY = 0.0f,
+            hasPlacedFirstCorner = true,
+            knownWalls = listOf(wallAt3m)
+        )
+        assertTrue(acceptedInFront is FloorRayProjectionResult.Projected)
+        val ok = acceptedInFront as FloorRayProjectionResult.Projected
+        assertFalse(ok.requiresUserConfirmation)
+        assertEquals(2.60f, ok.hit.floorPoint.x, 0.02f)
+
+        // Also rejects via ARCore direct vertical hit distance even if wall not yet in mergedWalls
+        val blockedByDirectHit = FloorRayProjector.projectCenterRayToFloor(
+            camX = 0.0f, camY = 1.40f, camZ = 0.0f,
+            forwardX = 3.00f, forwardY = -1.30f, forwardZ = 0.0f,
+            lockedFloorY = 0.0f,
+            hasPlacedFirstCorner = true,
+            knownWalls = emptyList(),
+            nearestVerticalHitDistanceMeters = 3.27f
+        )
+        assertTrue(blockedByDirectHit is FloorRayProjectionResult.BlockedByWall)
+    }
+
+    @Test
+    fun floorRayProjector_requiresUserConfirmationWhenNoKnownWallBoundsRay() {
+        val invSqrt2 = (1.0 / sqrt(2.0)).toFloat()
+        val result = FloorRayProjector.projectCenterRayToFloor(
             camX = 0.0f,
             camY = 1.40f,
             camZ = 0.0f,
             forwardX = 0.0f,
             forwardY = -invSqrt2,
             forwardZ = -invSqrt2,
-            lockedFloorY = 0.0f
+            lockedFloorY = 0.0f,
+            hasPlacedFirstCorner = true,
+            knownWalls = emptyList()
         )
-        assertNotNull(hit)
-        assertTrue(hit!!.isProjectedContinuity)
-        assertEquals(0.0f, hit.floorPoint.x, 0.01f)
-        assertEquals(-1.40f, hit.floorPoint.y, 0.02f)
-        assertEquals(1.40f * sqrt(2.0).toFloat(), hit.distanceMeters, 0.02f)
+        assertTrue(result is FloorRayProjectionResult.Projected)
+        val proj = result as FloorRayProjectionResult.Projected
+        assertTrue(proj.requiresUserConfirmation)
+        assertTrue(proj.hit.isProjectedContinuity)
+        assertTrue(proj.hit.requiresConfirmation)
+        assertEquals(-1.40f, proj.hit.floorPoint.y, 0.02f)
 
-        // Aiming horizontally or upward must never project a bogus floor corner
-        val skyHit = FloorRayProjector.projectCenterRayToFloor(
+        // Upward ray still returns Unavailable
+        val sky = FloorRayProjector.projectCenterRayToFloor(
             camX = 0f, camY = 1.40f, camZ = 0f,
             forwardX = 0f, forwardY = 0.1f, forwardZ = -1f,
-            lockedFloorY = 0f
+            lockedFloorY = 0f,
+            hasPlacedFirstCorner = true
         )
-        assertNull(skyHit)
+        assertTrue(sky is FloorRayProjectionResult.Unavailable)
     }
 
     @Test
-    fun persistentWallMemory_keepsPausedWallsDuringSmoothPanAndBlocksUpdatesDuringJerk() {
-        val memory = PersistentWallMemory()
+    fun persistentWallMemory_1000UpdatesOf4WallsWithFreshWrappers_keepsSizeAt4() {
+        val memory = PersistentWallMemory<SimulatedArCorePlaneWrapper>()
+        val handles = listOf(1001L, 1002L, 1003L, 1004L)
+        val firstFrameWrappers = handles.map { SimulatedArCorePlaneWrapper(it, allocationFrame = 0) }
+        val secondFrameWrappers = handles.map { SimulatedArCorePlaneWrapper(it, allocationFrame = 1) }
+
+        // Prove wrapper identity differs (would have broken System.identityHashCode!)
+        assertNotEquals(
+            System.identityHashCode(firstFrameWrappers[0]),
+            System.identityHashCode(secondFrameWrappers[0])
+        )
+
+        for (frame in 0 until 1000) {
+            val batch = HashMap<SimulatedArCorePlaneWrapper, RawVerticalPlaneObservation>()
+            for ((idx, handle) in handles.withIndex()) {
+                val freshWrapper = SimulatedArCorePlaneWrapper(handle, allocationFrame = frame)
+                val jitter = (frame % 3) * 0.002f
+                batch[freshWrapper] = RawVerticalPlaneObservation(
+                    start = Point2D(idx.toFloat(), jitter),
+                    end = Point2D(idx.toFloat() + 2.0f, jitter),
+                    normalX = 0f,
+                    normalZ = 1f,
+                    minY = -1.1f,
+                    maxY = 1.2f,
+                    widthMeters = 2.0f,
+                    heightMeters = 2.3f
+                )
+            }
+            val walls = memory.update(batch, emptySet(), allowUpdates = true)
+            assertEquals("Frame $frame must keep exactly 4 unique walls", 4, memory.size)
+            assertEquals(4, walls.size)
+        }
+
+        // Removing a stopped plane via a brand-new wrapper must match by equals/hashCode!
+        val stoppedWrapper = SimulatedArCorePlaneWrapper(1002L, allocationFrame = 1001)
+        memory.update(emptyMap(), setOf(stoppedWrapper), allowUpdates = true)
+        assertEquals(3, memory.size)
+    }
+
+    @Test
+    fun persistentWallMemory_and135cmExtensionLimit_bridgesBoxAndRejectsDistantPhantomWall() {
+        val memory = PersistentWallMemory<SimulatedArCorePlaneWrapper>()
         val wallA = RawVerticalPlaneObservation(
-            start = Point2D(0.5f, 0.0f), end = Point2D(2.3f, 0.0f),
-            normalX = 0f, normalZ = 1f, minY = -1.1f, maxY = 1.2f, widthMeters = 1.8f, heightMeters = 2.3f
+            start = Point2D(0.5f, 0.0f), end = Point2D(2.9f, 0.0f), // 1.10 m from corner (4,0) -> within 1.35 m
+            normalX = 0f, normalZ = 1f, minY = -1.1f, maxY = 1.2f, widthMeters = 2.4f, heightMeters = 2.3f
         )
         val wallB = RawVerticalPlaneObservation(
-            start = Point2D(4.0f, 1.7f), end = Point2D(4.0f, 3.0f),
-            normalX = -1f, normalZ = 0f, minY = -1.1f, maxY = 1.2f, widthMeters = 1.3f, heightMeters = 2.3f
+            start = Point2D(4.0f, 1.1f), end = Point2D(4.0f, 3.0f), // 1.10 m from corner (4,0) -> within 1.35 m
+            normalX = -1f, normalZ = 0f, minY = -1.1f, maxY = 1.2f, widthMeters = 1.9f, heightMeters = 2.3f
         )
-        val noisyWall = RawVerticalPlaneObservation(
-            start = Point2D(1.0f, 1.0f), end = Point2D(2.5f, 1.0f),
-            normalX = 0f, normalZ = -1f, minY = -1.1f, maxY = 1.2f, widthMeters = 1.5f, heightMeters = 2.3f
+        val distantWallC = RawVerticalPlaneObservation(
+            start = Point2D(4.0f, 1.85f), end = Point2D(4.0f, 3.5f), // 1.85 m from (4,0) -> exceeds 1.35 m!
+            normalX = -1f, normalZ = 0f, minY = -1.1f, maxY = 1.2f, widthMeters = 1.65f, heightMeters = 2.3f
         )
 
-        // Frame 1 (smooth): observe Wall A
-        val step1 = memory.update(mapOf(1 to wallA), emptySet(), allowUpdates = true)
-        assertEquals(1, step1.size)
+        val keyA = SimulatedArCorePlaneWrapper(1L, 0)
+        val keyB = SimulatedArCorePlaneWrapper(2L, 0)
 
-        // Frame 2 (abrupt jerk): noisy wall rejected while Wall A stays preserved
-        val step2 = memory.update(mapOf(99 to noisyWall), emptySet(), allowUpdates = false)
-        assertEquals(1, step2.size)
-
-        // Frame 3 (smooth pan past a big box/plant blocking 1.7 m of the corner):
-        // Wall A is temporarily PAUSED (not in trackedWalls), Wall B becomes TRACKING
-        val step3 = memory.update(mapOf(2 to wallB), emptySet(), allowUpdates = true)
-        assertEquals(2, step3.size)
-
-        // Even with 1.7 m occluded by a box/potted tree right on the corner (4.0, 0.0),
-        // persistent Wall A + Wall B intersect accurately at (4.0, 0.0)!
-        val detected = ArAutoCornerDetector.detect(step3, floorY = -1.2f)
-        assertEquals(2, detected.mergedWalls.size)
+        memory.update(mapOf(keyA to wallA), emptySet(), allowUpdates = true)
+        // Smooth pan: Wall A pauses while Wall B appears -> both persist and intersect at (4,0)
+        val both = memory.update(mapOf(keyB to wallB), emptySet(), allowUpdates = true)
+        val detected = ArAutoCornerDetector.detect(both, floorY = -1.2f)
         assertEquals(1, detected.corners.size)
         assertEquals(0.0f, RoomGeometryEngine.distance(detected.corners.first(), Point2D(4.0f, 0.0f)), 0.05f)
 
-        // Frame 4: ARCore explicitly marks Wall A as STOPPED -> evicted cleanly
-        val step4 = memory.update(emptyMap(), setOf(1), allowUpdates = true)
-        assertEquals(1, step4.size)
+        // With 1.35 m limit restored, a 1.85 m distant wall must NOT fabricate a phantom corner
+        val noPhantom = ArAutoCornerDetector.detect(listOf(wallA, distantWallC), floorY = -1.2f)
+        assertTrue(noPhantom.corners.isEmpty())
     }
 }

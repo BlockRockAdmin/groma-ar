@@ -303,7 +303,16 @@ private fun LiveArCoreScannerContent(
     val hit = live.floorHit
     val hasFloorLock = live.isTracking && hit != null
     var pendingAutoApply by remember { mutableStateOf<PendingAutoApply?>(null) }
+    var pendingProjectedConfirmDistance by remember { mutableStateOf<Float?>(null) }
     var showOptionsSheet by remember { mutableStateOf(false) }
+
+    fun triggerPlaceCornerWithGuard() {
+        if (hit != null && hit.isProjectedContinuity && hit.requiresConfirmation) {
+            pendingProjectedConfirmDistance = hit.distanceMeters
+        } else {
+            commandBus.requestPlaceCornerAnchor(allowUnverifiedProjection = false)
+        }
+    }
 
     LaunchedEffect(scan.arPreviewSnap?.snappedToClose) {
         if (scan.arPreviewSnap?.snappedToClose == true) {
@@ -424,9 +433,12 @@ private fun LiveArCoreScannerContent(
         ArCoreFloorReticle(
             hasFloorLock = hasFloorLock,
             isProjectedContinuity = hit?.isProjectedContinuity == true,
-            hasWarning = live.elevationWarningIt != null || live.motionStability != MotionStabilityState.SMOOTH,
+            requiresConfirmation = hit?.requiresConfirmation == true,
+            hasWarning = live.elevationWarningIt != null ||
+                live.wallBlockedWarningIt != null ||
+                live.motionStability != MotionStabilityState.SMOOTH,
             distanceMeters = hit?.distanceMeters,
-            hintText = live.sessionError ?: live.motionGuidanceIt ?: live.trackingHintIt,
+            hintText = live.sessionError ?: live.motionGuidanceIt ?: live.wallBlockedWarningIt ?: live.trackingHintIt,
             snappedToClose = scan.arPreviewSnap?.snappedToClose == true,
             snappedAngleDeg = scan.arPreviewSnap?.snappedAngleDeg,
             unitSystem = state.unitSystem
@@ -641,7 +653,7 @@ private fun LiveArCoreScannerContent(
                     primaryActionTextColor = if (hasFloorLock) palette.onPrimaryAccent else dockSec
                     primaryActionEnabled = hasFloorLock
                     primaryActionIcon = Icons.Outlined.Add
-                    onPrimaryAction = { commandBus.requestPlaceCornerAnchor() }
+                    onPrimaryAction = { triggerPlaceCornerWithGuard() }
                 }
             }
 
@@ -721,7 +733,7 @@ private fun LiveArCoreScannerContent(
                     // - Reset when closed or empty
                     when {
                         (autoClosedReady || autoPartialReady) && hasFloorLock -> {
-                            IconButton(onClick = { commandBus.requestPlaceCornerAnchor() }) {
+                            IconButton(onClick = { triggerPlaceCornerWithGuard() }) {
                                 Icon(Icons.Outlined.Add, contentDescription = "Fissa angolo a mano", tint = dockInk)
                             }
                         }
@@ -995,6 +1007,35 @@ private fun LiveArCoreScannerContent(
                         ) {
                             Text("Sostituisci tutto", color = Color(0xFFD97706))
                         }
+                    }
+                }
+            )
+        }
+
+        pendingProjectedConfirmDistance?.let { distMeters ->
+            AlertDialog(
+                onDismissRequest = { pendingProjectedConfirmDistance = null },
+                title = { Text("Confermi l'angolo stimato?") },
+                text = {
+                    Text(
+                        text = "Nessuna parete nota in questa direzione: il punto sul pavimento " +
+                            "(${RoomGeometryEngine.formatLength(distMeters, state.unitSystem)}) è stimato dalla quota del 1° angolo. " +
+                            "Se stai mirando sopra il battiscopa, il punto può cadere oltre il muro. Vuoi fissarlo comunque?"
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            commandBus.requestPlaceCornerAnchor(allowUnverifiedProjection = true)
+                            pendingProjectedConfirmDistance = null
+                        }
+                    ) {
+                        Text("Fissa comunque")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingProjectedConfirmDistance = null }) {
+                        Text("Annulla")
                     }
                 }
             )
@@ -1327,6 +1368,7 @@ private fun ManualDrawingContent(
 private fun BoxScope.ArCoreFloorReticle(
     hasFloorLock: Boolean,
     isProjectedContinuity: Boolean,
+    requiresConfirmation: Boolean,
     hasWarning: Boolean,
     distanceMeters: Float?,
     hintText: String,
@@ -1379,7 +1421,11 @@ private fun BoxScope.ArCoreFloorReticle(
         border = BorderStroke(0.8.dp, accent.copy(alpha = 0.65f))
     ) {
         val label = if (hasFloorLock && !hasWarning && distanceMeters != null) {
-            val continuityTag = if (isProjectedContinuity) " · Continuità" else ""
+            val continuityTag = when {
+                isProjectedContinuity && requiresConfirmation -> " · Stima (conferma)"
+                isProjectedContinuity -> " · Continuità"
+                else -> ""
+            }
             val snapTag = when {
                 snappedToClose -> " · Chiudi"
                 snappedAngleDeg != null -> " · ${snappedAngleDeg}°"

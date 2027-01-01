@@ -13,7 +13,8 @@ data class RaycastHitResult(
     val floorElevationY: Float,
     val distanceMeters: Float,
     val planeTypeLabel: String,
-    val isProjectedContinuity: Boolean = false
+    val isProjectedContinuity: Boolean = false,
+    val requiresConfirmation: Boolean = false
 )
 
 data class ArFloorHitMatch(
@@ -47,6 +48,7 @@ data class ArCoreLiveFrameState(
     val detectedWallsCount: Int = 0,
     val floorHit: RaycastHitResult? = null,
     val elevationWarningIt: String? = null,
+    val wallBlockedWarningIt: String? = null,
     val motionStability: MotionStabilityState = MotionStabilityState.SMOOTH,
     val motionGuidanceIt: String? = null,
     val realDepthSamples: Int = 0,
@@ -123,6 +125,31 @@ object ArCoreHitTester {
         }
 
         return ArHitEvaluation.NoFloorHit
+    }
+
+    /**
+     * Returns the distance (meters) to the nearest tracked ARCore VERTICAL plane intersected by
+     * the center reticle ray, or null if no vertical plane is struck along the ray.
+     */
+    fun nearestVerticalWallHitDistance(
+        frame: Frame,
+        screenX: Float,
+        screenY: Float
+    ): Float? {
+        if (frame.camera.trackingState != TrackingState.TRACKING) return null
+        val hits = frame.hitTest(screenX, screenY)
+        for (hit in hits) {
+            val trackable = hit.trackable
+            if (trackable is Plane &&
+                trackable.trackingState == TrackingState.TRACKING &&
+                trackable.subsumedBy == null &&
+                trackable.type == Plane.Type.VERTICAL &&
+                trackable.isPoseInPolygon(hit.hitPose)
+            ) {
+                return hit.distance
+            }
+        }
+        return null
     }
 
     /**

@@ -71,9 +71,10 @@ object ArAutoCornerDetector {
     private const val COPLANAR_OFFSET_MAX_METERS = 0.14f
     private const val COPLANAR_TANGENT_GAP_MAX_METERS = 2.20f
 
-    // Corner intersection thresholds
+    // Corner intersection thresholds (kept at 1.35 m to bridge real corner furniture without
+    // creating phantom intersections across hallways or concave L-shape returns)
     private const val MIN_CORNER_SIN_ANGLE = 0.50f // sin(30°) -> 30°..150° wall meetings
-    private const val MAX_CORNER_EXTENSION_METERS = 2.00f
+    private const val MAX_CORNER_EXTENSION_METERS = 1.35f
     private const val MIN_CLOSED_ROOM_AREA_SQM = 0.50f
 
     fun detect(
