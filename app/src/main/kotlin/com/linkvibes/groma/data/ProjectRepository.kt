@@ -26,49 +26,108 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 sealed interface ProjectLoadOutcome {
     data class Loaded(val projects: List<HouseProject>) : ProjectLoadOutcome
     data class SeededDemo(val projects: List<HouseProject>, val persistErrorIt: String?) : ProjectLoadOutcome
-    data class Corrupted(val backupFile: File, val warningMessageIt: String) : ProjectLoadOutcome
+    data class Corrupted(
+        val backupFile: File?,
+        val backupSucceeded: Boolean,
+        val warningMessageIt: String
+    ) : ProjectLoadOutcome
 }
 
 /**
  * Crash-safe, Mutex-serialized project file store:
  * - Atomic writes (Android AtomicFile in production, atomic replace in JVM tests).
  * - Seeds demo ONLY when the storage file does not exist.
- * - On read/parse failure of an existing file: copies damaged file to `groma_projects_v1.bak`,
- *   NEVER overwrites the original file, NEVER runs floor plan orphan cleanup, and surfaces an
- *   explicit Italian warning message.
- * - Never swallows write errors silently.
+ * - On read/parse failure of an existing file: creates a non-destructive `.bak` copy
+ *   (`groma_projects_v1.bak`, or timestamped `groma_projects_v1-yyyyMMdd-HHmmss.bak` if already
+ *   present), NEVER overwrites the original file, and NEVER cleans `floorplans/`.
+ * - If creating the `.bak` copy fails, locks all writes (`persist` refuses to overwrite) because
+ *   the original file is the sole remaining copy.
+ * - Never runs floor plan orphan cleanup while any `groma_projects_v1*.bak` file exists.
  */
 internal class ProjectFileStore(
     private val storageFile: File,
     private val floorPlansDir: File,
     private val json: Json,
     private val readBytesOrNull: (File) -> ByteArray?,
-    private val writeBytesAtomic: (File, ByteArray) -> Unit
+    private val writeBytesAtomic: (File, ByteArray) -> Unit,
+    private val writeBackupFile: (File, ByteArray) -> Unit = { file, bytes ->
+        file.parentFile?.mkdirs()
+        file.writeBytes(bytes)
+    },
+    private val clockMillis: () -> Long = { System.currentTimeMillis() }
 ) {
     private val writeMutex = Mutex()
-    val backupFile: File = File(storageFile.parentFile, "groma_projects_v1.bak")
+
+    @Volatile
+    var writesLockedBecauseBackupFailed: Boolean = false
+        private set
+
+    val primaryBackupFile: File = File(storageFile.parentFile, PRIMARY_BACKUP_NAME)
+
+    fun hasAnyBackupFile(): Boolean {
+        val parent = storageFile.parentFile ?: return false
+        val files = parent.listFiles() ?: return false
+        return files.any { f ->
+            f.isFile && (f.name == PRIMARY_BACKUP_NAME ||
+                (f.name.startsWith(TIMESTAMPED_BACKUP_PREFIX) && f.name.endsWith(BACKUP_SUFFIX)))
+        }
+    }
+
+    private fun allocateNextBackupFile(): File {
+        if (!primaryBackupFile.exists()) return primaryBackupFile
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(clockMillis()))
+        var candidate = File(storageFile.parentFile, "$TIMESTAMPED_BACKUP_PREFIX$stamp$BACKUP_SUFFIX")
+        var seq = 1
+        while (candidate.exists()) {
+            candidate = File(storageFile.parentFile, "$TIMESTAMPED_BACKUP_PREFIX$stamp-$seq$BACKUP_SUFFIX")
+            seq++
+        }
+        return candidate
+    }
+
+    private fun tryWriteBackupLocked(rawBytes: ByteArray?): File? {
+        if (rawBytes == null) return null
+        val target = allocateNextBackupFile()
+        return try {
+            writeBackupFile(target, rawBytes)
+            if (target.exists()) target else null
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     suspend fun loadOrSeed(demoFactory: () -> HouseProject): ProjectLoadOutcome = writeMutex.withLock {
         val rawBytes = try {
             readBytesOrNull(storageFile)
         } catch (_: Exception) {
-            if (storageFile.exists()) {
-                runCatching { storageFile.copyTo(backupFile, overwrite = true) }
+            val fallbackBytes = runCatching { if (storageFile.exists()) storageFile.readBytes() else null }.getOrNull()
+            val backup = tryWriteBackupLocked(fallbackBytes)
+            if (backup == null) {
+                writesLockedBecauseBackupFailed = true
+                return@withLock ProjectLoadOutcome.Corrupted(
+                    backupFile = null,
+                    backupSucceeded = false,
+                    warningMessageIt = "Archivio progetti illeggibile e impossibile creare la copia .bak: salvataggi bloccati perché il file originale è l'unica copia."
+                )
             }
             return@withLock ProjectLoadOutcome.Corrupted(
-                backupFile = backupFile,
-                warningMessageIt = "Archivio progetti illeggibile: salvata copia in groma_projects_v1.bak. Le piante locali non sono state eliminate."
+                backupFile = backup,
+                backupSucceeded = true,
+                warningMessageIt = "Archivio progetti illeggibile: salvata copia in ${backup.name}. Le piante locali non sono state eliminate."
             )
         }
 
         if (rawBytes == null) {
             val seeded = listOf(demoFactory())
             val saveErr = writeProjectsLocked(seeded)
-            if (saveErr == null) {
+            if (saveErr == null && !hasAnyBackupFile()) {
                 val referenced = seeded
                     .flatMap { p -> p.rooms.mapNotNull { it.backgroundPlan?.imageFileName } }
                     .toSet()
@@ -79,19 +138,28 @@ internal class ProjectFileStore(
 
         return@withLock try {
             val decoded = json.decodeFromString<List<HouseProject>>(rawBytes.toString(Charsets.UTF_8))
-            val referenced = decoded
-                .flatMap { p -> p.rooms.mapNotNull { it.backgroundPlan?.imageFileName } }
-                .toSet()
-            FloorPlanStorage.deleteOrphanFilesInDir(floorPlansDir, referenced)
+            // Never clean floorplans/ while any .bak backup exists (images may still be referenced in .bak)
+            if (!hasAnyBackupFile()) {
+                val referenced = decoded
+                    .flatMap { p -> p.rooms.mapNotNull { it.backgroundPlan?.imageFileName } }
+                    .toSet()
+                FloorPlanStorage.deleteOrphanFilesInDir(floorPlansDir, referenced)
+            }
             ProjectLoadOutcome.Loaded(decoded)
         } catch (_: Exception) {
-            runCatching {
-                backupFile.parentFile?.mkdirs()
-                backupFile.writeBytes(rawBytes)
+            val backup = tryWriteBackupLocked(rawBytes)
+            if (backup == null) {
+                writesLockedBecauseBackupFailed = true
+                return@withLock ProjectLoadOutcome.Corrupted(
+                    backupFile = null,
+                    backupSucceeded = false,
+                    warningMessageIt = "Archivio progetti danneggiato e impossibile creare la copia .bak: salvataggi bloccati perché il file originale è l'unica copia."
+                )
             }
             ProjectLoadOutcome.Corrupted(
-                backupFile = backupFile,
-                warningMessageIt = "Archivio progetti danneggiato: salvata copia in groma_projects_v1.bak. Le piante locali non sono state eliminate."
+                backupFile = backup,
+                backupSucceeded = true,
+                warningMessageIt = "Archivio progetti danneggiato: salvata copia in ${backup.name}. Le piante locali non sono state eliminate."
             )
         }
     }
@@ -100,12 +168,23 @@ internal class ProjectFileStore(
         writeProjectsLocked(projects)
     }
 
-    private fun writeProjectsLocked(projects: List<HouseProject>): String? = try {
-        val bytes = json.encodeToString(projects).toByteArray(Charsets.UTF_8)
-        writeBytesAtomic(storageFile, bytes)
-        null
-    } catch (_: Exception) {
-        "Errore nel salvataggio locale dei progetti: controlla lo spazio disponibile sul dispositivo."
+    private fun writeProjectsLocked(projects: List<HouseProject>): String? {
+        if (writesLockedBecauseBackupFailed) {
+            return "Salvataggio bloccato: la copia .bak non è riuscita e il file originale è l'unica copia dei rilievi."
+        }
+        return try {
+            val bytes = json.encodeToString(projects).toByteArray(Charsets.UTF_8)
+            writeBytesAtomic(storageFile, bytes)
+            null
+        } catch (_: Exception) {
+            "Errore nel salvataggio locale dei progetti: controlla lo spazio disponibile sul dispositivo."
+        }
+    }
+
+    companion object {
+        const val PRIMARY_BACKUP_NAME = "groma_projects_v1.bak"
+        const val TIMESTAMPED_BACKUP_PREFIX = "groma_projects_v1-"
+        const val BACKUP_SUFFIX = ".bak"
     }
 }
 
@@ -179,7 +258,9 @@ class ProjectRepository(context: Context) {
 
     suspend fun cleanupOrphanFloorPlanFiles(extraKeepFileNames: Set<String> = emptySet()) =
         withContext(Dispatchers.IO) {
-            if (archiveCorruptedOnLoad) return@withContext
+            if (archiveCorruptedOnLoad || fileStore.hasAnyBackupFile() || fileStore.writesLockedBecauseBackupFailed) {
+                return@withContext
+            }
             val referenced = _projects.value
                 .flatMap { proj -> proj.rooms.mapNotNull { it.backgroundPlan?.imageFileName } }
                 .toSet() + extraKeepFileNames

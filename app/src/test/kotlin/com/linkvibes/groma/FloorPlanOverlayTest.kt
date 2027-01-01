@@ -426,9 +426,10 @@ class FloorPlanOverlayTest {
             val outcome = store.loadOrSeed { ProjectRepository.createDemoApartment() }
             assertTrue("Truncated JSON must yield Corrupted outcome, got $outcome", outcome is ProjectLoadOutcome.Corrupted)
             val corrupted = outcome as ProjectLoadOutcome.Corrupted
+            assertTrue(corrupted.backupSucceeded)
             assertTrue("Warning message must be non-blank", corrupted.warningMessageIt.isNotBlank())
-            assertTrue("Backup groma_projects_v1.bak must exist", store.backupFile.exists())
-            assertEquals("Backup must keep exact truncated bytes", truncatedPayload, store.backupFile.readText(Charsets.UTF_8))
+            assertTrue("Backup groma_projects_v1.bak must exist", store.primaryBackupFile.exists())
+            assertEquals("Backup must keep exact truncated bytes", truncatedPayload, store.primaryBackupFile.readText(Charsets.UTF_8))
             assertEquals("Original file must NOT be overwritten with demo", truncatedPayload, storageFile.readText(Charsets.UTF_8))
             assertTrue("Floor plan JPEG must NOT be deleted when archive is corrupted", preciousPlan.exists())
 
@@ -442,6 +443,105 @@ class FloorPlanOverlayTest {
             )
             val persistErr = failingStore.persist(listOf(ProjectRepository.createDemoApartment()))
             assertNotNull("Persist failure must surface an error message", persistErr)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun corruptedArchive_thenNewProject_thenRestart_preservesFloorPlansAndNeverOverwritesBak() = runTest {
+        val tmpDir = Files.createTempDirectory("groma_repo_bak_lifecycle_test").toFile()
+        try {
+            val storageFile = File(tmpDir, "groma_projects_v1.json")
+            val floorPlansDir = File(tmpDir, "floorplans").apply { mkdirs() }
+            val truncated1 = """[{"id":"p1","name":"Casa vecchia","rooms":[{"id":"r1"""
+            storageFile.writeText(truncated1, Charsets.UTF_8)
+            val planOnlyInBak = File(floorPlansDir, "plan_in_bak_only.jpg").apply {
+                writeText("important-plan-image")
+            }
+
+            fun newStore(clockMs: Long = 1798840000000L) = ProjectFileStore(
+                storageFile = storageFile,
+                floorPlansDir = floorPlansDir,
+                json = json,
+                readBytesOrNull = { f -> if (f.exists()) f.readBytes() else null },
+                writeBytesAtomic = { f, bytes ->
+                    val tmp = File(f.parentFile, "${f.name}.tmp")
+                    tmp.writeBytes(bytes)
+                    Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                },
+                clockMillis = { clockMs }
+            )
+
+            // 1. Corrupted archive on startup -> creates groma_projects_v1.bak, preserves floor plan
+            val store1 = newStore()
+            val out1 = store1.loadOrSeed { ProjectRepository.createDemoApartment() }
+            assertTrue(out1 is ProjectLoadOutcome.Corrupted)
+            assertTrue(store1.primaryBackupFile.exists())
+            assertTrue(planOnlyInBak.exists())
+
+            // 2. User creates a new project -> groma_projects_v1.json becomes valid again
+            val newProj = HouseProject(name = "Nuovo Progetto", rooms = emptyList())
+            assertNull(store1.persist(listOf(newProj)))
+
+            // 3. App restarts -> loads valid new project, but MUST NOT delete floorplans while .bak exists!
+            val store2 = newStore()
+            val out2 = store2.loadOrSeed { ProjectRepository.createDemoApartment() }
+            assertTrue("Restart must load the new valid project", out2 is ProjectLoadOutcome.Loaded)
+            assertEquals("Nuovo Progetto", (out2 as ProjectLoadOutcome.Loaded).projects[0].name)
+            assertTrue(
+                "Floor plan referenced only in .bak must still exist after restart",
+                planOnlyInBak.exists()
+            )
+
+            // 4. Second corruption later -> MUST NOT overwrite existing groma_projects_v1.bak, must add timestamp!
+            val truncated2 = """[{"id":"p2","broken":"""
+            storageFile.writeText(truncated2, Charsets.UTF_8)
+            val store3 = newStore(clockMs = 1798844400000L)
+            val out3 = store3.loadOrSeed { ProjectRepository.createDemoApartment() }
+            assertTrue(out3 is ProjectLoadOutcome.Corrupted)
+            val bak2 = (out3 as ProjectLoadOutcome.Corrupted).backupFile
+            assertNotNull(bak2)
+            assertTrue("Second backup must have timestamp in name", bak2!!.name.startsWith("groma_projects_v1-") && bak2.name.endsWith(".bak"))
+            assertEquals("First .bak must NEVER be overwritten", truncated1, store3.primaryBackupFile.readText(Charsets.UTF_8))
+            assertEquals("Timestamped .bak must keep second corrupted bytes", truncated2, bak2.readText(Charsets.UTF_8))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedBackupCopy_locksAllSavesAndProtectsOriginalFile() = runTest {
+        val tmpDir = Files.createTempDirectory("groma_repo_bak_fail_test").toFile()
+        try {
+            val storageFile = File(tmpDir, "groma_projects_v1.json")
+            val floorPlansDir = File(tmpDir, "floorplans").apply { mkdirs() }
+            val originalDamaged = """[{"id":"only-copy","rooms":["""
+            storageFile.writeText(originalDamaged, Charsets.UTF_8)
+            val planFile = File(floorPlansDir, "plan_protected.jpg").apply { writeText("img") }
+
+            val store = ProjectFileStore(
+                storageFile = storageFile,
+                floorPlansDir = floorPlansDir,
+                json = json,
+                readBytesOrNull = { f -> if (f.exists()) f.readBytes() else null },
+                writeBytesAtomic = { f, bytes -> f.writeBytes(bytes) },
+                writeBackupFile = { _, _ -> throw java.io.IOException("No space left for .bak") }
+            )
+
+            val outcome = store.loadOrSeed { ProjectRepository.createDemoApartment() }
+            assertTrue(outcome is ProjectLoadOutcome.Corrupted)
+            val corrupted = outcome as ProjectLoadOutcome.Corrupted
+            assertFalse(corrupted.backupSucceeded)
+            assertNull(corrupted.backupFile)
+            assertTrue(store.writesLockedBecauseBackupFailed)
+            assertTrue("Warning must mention salvataggi bloccati / unica copia", corrupted.warningMessageIt.contains("unica copia"))
+
+            // Any subsequent save attempt MUST be blocked so the sole remaining original file is untouched
+            val saveErr = store.persist(listOf(HouseProject(name = "Should Not Overwrite", rooms = emptyList())))
+            assertNotNull("Save must be blocked when .bak creation failed", saveErr)
+            assertEquals("Original file must stay untouched", originalDamaged, storageFile.readText(Charsets.UTF_8))
+            assertTrue("Floor plan must stay untouched", planFile.exists())
         } finally {
             tmpDir.deleteRecursively()
         }
@@ -472,7 +572,7 @@ class FloorPlanOverlayTest {
             assertTrue(seeded is ProjectLoadOutcome.SeededDemo)
             assertTrue(storageFile.exists())
             assertFalse("Stray orphan should be cleaned on clean seed", strayOrphan.exists())
-            assertFalse("No .bak file on healthy seed", store.backupFile.exists())
+            assertFalse("No .bak file on healthy seed", store.primaryBackupFile.exists())
         } finally {
             tmpDir.deleteRecursively()
         }
