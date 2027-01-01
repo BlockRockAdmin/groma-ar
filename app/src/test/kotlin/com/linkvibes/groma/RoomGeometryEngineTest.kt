@@ -3,11 +3,14 @@ package com.linkvibes.groma
 import com.linkvibes.groma.data.ProjectRepository
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.geometry.RoomMeshBuilder
+import com.linkvibes.groma.domain.model.HouseProject
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
 import com.linkvibes.groma.domain.model.RoomModel
 import com.linkvibes.groma.domain.model.UnitSystem
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,7 +55,6 @@ class RoomGeometryEngineTest {
             Point2D(2.0f, 4.0f),
             Point2D(0f, 4.0f)
         )
-        // Expected area = 4*2 + 2*2 = 12.0 m²
         val area = RoomGeometryEngine.polygonArea(lShape)
         assertEquals(12.0f, area, 0.01f)
 
@@ -67,7 +69,6 @@ class RoomGeometryEngineTest {
     @Test
     fun orthogonalSnapAndCloseSnap_workAccurately() {
         val existing = listOf(Point2D(0f, 0f), Point2D(4.0f, 0f))
-        // Slightly off 90 deg (x = 4.12, y = 3.0) -> snaps cleanly to x = 4.0
         val snapped = RoomGeometryEngine.snapCorner(Point2D(4.12f, 3.0f), existing, snapEnabled = true)
         assertEquals(90, snapped.snappedAngleDeg)
         assertEquals(4.0f, snapped.point.x, 0.02f)
@@ -79,10 +80,9 @@ class RoomGeometryEngineTest {
     }
 
     @Test
-    fun demoApartment_buildsValidObjAndSvgExports() {
+    fun demoApartment_buildsValidObjAndSvgExportsWithWallLengths() {
         val demo = ProjectRepository.createDemoApartment()
         val house = RoomGeometryEngine.computeHouseMetrics(demo)
-        // 9.0m x 8.2m = 73.8 m²
         assertEquals(73.8f, house.totalFloorAreaSqm, 0.05f)
         assertEquals(5, house.roomCount)
 
@@ -94,6 +94,21 @@ class RoomGeometryEngineTest {
         val svg = RoomMeshBuilder.exportToSvg(demo, unitSystem = UnitSystem.METRIC)
         assertTrue(svg.startsWith("<svg"))
         assertTrue(svg.contains("Appartamento Via Roma 14"))
+        assertTrue(svg.contains("5.60 m"))
+        assertTrue(svg.contains("4.40 m"))
+        assertTrue(svg.contains("3.40 m"))
         assertTrue(svg.contains("</svg>"))
+    }
+
+    @Test
+    fun projectJsonPersistence_roundTripPreservesRoomsAndOpenings() {
+        val json = Json { prettyPrint = true; ignoreUnknownKeys = true; encodeDefaults = true }
+        val demo = ProjectRepository.createDemoApartment()
+        val encoded = json.encodeToString(listOf(demo))
+        val decoded = json.decodeFromString<List<HouseProject>>(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals(demo.name, decoded.first().name)
+        assertEquals(demo.rooms.size, decoded.first().rooms.size)
+        assertEquals(demo.rooms.first().openings.size, decoded.first().rooms.first().openings.size)
     }
 }
