@@ -1,6 +1,7 @@
 package com.linkvibes.groma.ar
 
 import com.google.ar.core.Frame
+import com.google.ar.core.HitResult
 import com.google.ar.core.Plane
 import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
@@ -14,56 +15,98 @@ data class RaycastHitResult(
     val planeTypeLabel: String
 )
 
+data class ArFloorHitMatch(
+    val hitResult: HitResult,
+    val measurement: RaycastHitResult
+)
+
+sealed interface ArHitEvaluation {
+    data class FloorHit(val match: ArFloorHitMatch) : ArHitEvaluation
+    data class RejectedElevation(val reasonIt: String) : ArHitEvaluation
+    data object NoFloorHit : ArHitEvaluation
+}
+
 data class ProjectedCorner2D(
     val screenX: Float,
     val screenY: Float
 )
 
 data class ArCoreLiveFrameState(
+    val sessionId: Long = 0L,
     val isTracking: Boolean = false,
     val trackingHintIt: String = "Muovi lentamente il telefono puntando il pavimento",
     val floorPlanesDetected: Int = 0,
     val floorHit: RaycastHitResult? = null,
+    val elevationWarningIt: String? = null,
     val realDepthSamples: Int = 0,
+    val liveAnchorCorners: List<Point2D> = emptyList(),
     val projectedCorners: List<ProjectedCorner2D> = emptyList(),
     val sessionError: String? = null
 )
 
 /**
  * Real ARCore floor-plane hit-testing & depth/point-cloud telemetry extractor.
- * Contains zero simulated or synthetic fallback measurements.
+ * Enforces FloorPlanePolicy (±5 cm floor elevation lock; lowest tracked plane for corner #1)
+ * so tables, beds, and countertops are never accepted as floor corners.
  */
 object ArCoreHitTester {
 
     /**
-     * Performs a real ARCore hit-test at screen coordinates (screenX, screenY),
-     * accepting strictly tracked upward-facing horizontal floor planes.
+     * Performs a real ARCore hit-test at exact screen coordinates (screenX, screenY),
+     * filtering strictly against FloorPlanePolicy so elevated surfaces (tables/beds) are rejected.
      */
-    fun hitTestArCore(frame: Frame, screenX: Float, screenY: Float): RaycastHitResult? {
-        if (frame.camera.trackingState != TrackingState.TRACKING) return null
+    fun hitTestArCore(
+        frame: Frame,
+        screenX: Float,
+        screenY: Float,
+        lockedFloorY: Float?,
+        lowestTrackedPlaneY: Float?
+    ): ArHitEvaluation {
+        if (frame.camera.trackingState != TrackingState.TRACKING) return ArHitEvaluation.NoFloorHit
         val hits = frame.hitTest(screenX, screenY)
-        val bestFloorHit = hits.firstOrNull { hit ->
-            val trackable = hit.trackable
-            trackable is Plane &&
-                trackable.trackingState == TrackingState.TRACKING &&
-                trackable.subsumedBy == null &&
-                trackable.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
-                trackable.isPoseInPolygon(hit.hitPose)
-        } ?: return null
 
-        val hitPose = bestFloorHit.hitPose
         val camPose = frame.camera.pose
-        val dx = hitPose.tx() - camPose.tx()
-        val dy = hitPose.ty() - camPose.ty()
-        val dz = hitPose.tz() - camPose.tz()
-        val dist = sqrt(dx * dx + dy * dy + dz * dz)
 
-        return RaycastHitResult(
-            floorPoint = Point2D(hitPose.tx(), hitPose.tz()),
-            floorElevationY = hitPose.ty(),
-            distanceMeters = dist,
-            planeTypeLabel = "Pavimento AR"
-        )
+        for (hit in hits) {
+            val trackable = hit.trackable
+            if (trackable !is Plane ||
+                trackable.trackingState != TrackingState.TRACKING ||
+                trackable.subsumedBy != null ||
+                trackable.type != Plane.Type.HORIZONTAL_UPWARD_FACING ||
+                !trackable.isPoseInPolygon(hit.hitPose)
+            ) {
+                continue
+            }
+
+            // Evaluate the nearest horizontal upward-facing surface under the reticle:
+            // if the user is pointing at a table/bed (+50..90 cm above floor), reject it
+            // immediately instead of piercing through to an occluded floor plane underneath.
+            val hitPose = hit.hitPose
+            return when (val check = FloorPlanePolicy.evaluate(hitPose.ty(), lockedFloorY, lowestTrackedPlaneY)) {
+                is FloorElevationCheck.Accepted -> {
+                    val dx = hitPose.tx() - camPose.tx()
+                    val dy = hitPose.ty() - camPose.ty()
+                    val dz = hitPose.tz() - camPose.tz()
+                    val dist = sqrt(dx * dx + dy * dy + dz * dz)
+                    ArHitEvaluation.FloorHit(
+                        ArFloorHitMatch(
+                            hitResult = hit,
+                            measurement = RaycastHitResult(
+                                floorPoint = Point2D(hitPose.tx(), hitPose.tz()),
+                                floorElevationY = hitPose.ty(),
+                                distanceMeters = dist,
+                                planeTypeLabel = "Pavimento AR"
+                            )
+                        )
+                    )
+                }
+                is FloorElevationCheck.RejectedTooHighOrOffPlane -> {
+                    ArHitEvaluation.RejectedElevation(check.reasonIt)
+                }
+            }
+        }
+
+        return ArHitEvaluation.NoFloorHit
     }
 
     /**
@@ -77,7 +120,6 @@ object ArCoreHitTester {
                 val plane = image.planes.firstOrNull() ?: return@use 0
                 val buffer = plane.buffer.asShortBuffer()
                 val total = buffer.remaining()
-                // Stride-sample across the real 16-bit depth buffer to keep 60fps smooth
                 val step = (total / 1200).coerceAtLeast(1)
                 var valid = 0
                 var i = 0

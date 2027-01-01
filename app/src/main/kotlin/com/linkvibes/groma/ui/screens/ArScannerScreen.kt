@@ -17,12 +17,14 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -83,6 +85,7 @@ import com.google.ar.core.ArCoreApk
 import com.linkvibes.groma.ar.ArCoreCameraView
 import com.linkvibes.groma.ar.ArCoreLiveFrameState
 import com.linkvibes.groma.ar.ArCoreSupportStatus
+import com.linkvibes.groma.ar.ArSessionCommandBus
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
@@ -99,8 +102,12 @@ import kotlin.math.roundToInt
 @Composable
 fun ArScannerScreen(
     state: RoomScanUiState,
+    onArSessionStarted: (Long) -> Unit,
+    onArSessionClosed: (Long) -> Unit,
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
-    onPlaceArCorner: () -> Unit,
+    onAnchorCornerAdded: (Point2D, Float) -> Boolean,
+    onAnchorPlaceRejected: (String) -> Unit,
+    onCloseArPerimeter: () -> Unit,
     onPlaceManualCorner: (Point2D) -> Unit,
     onAddOpening: (OpeningType) -> Unit,
     onUndo: () -> Unit,
@@ -108,7 +115,6 @@ fun ArScannerScreen(
     onToggleSnap90: () -> Unit,
     onSelectMode: (ScannerMode) -> Unit,
     onSetCeilingHeight: (Float) -> Unit,
-    onRefreshCapabilities: () -> Unit,
     onSaveRoom: () -> Unit
 ) {
     val context = LocalContext.current
@@ -135,8 +141,12 @@ fun ArScannerScreen(
         } else {
             LiveArCoreScannerContent(
                 state = state,
+                onArSessionStarted = onArSessionStarted,
+                onArSessionClosed = onArSessionClosed,
                 onArCoreFrameUpdate = onArCoreFrameUpdate,
-                onPlaceArCorner = onPlaceArCorner,
+                onAnchorCornerAdded = onAnchorCornerAdded,
+                onAnchorPlaceRejected = onAnchorPlaceRejected,
+                onCloseArPerimeter = onCloseArPerimeter,
                 onAddOpening = onAddOpening,
                 onUndo = onUndo,
                 onReset = onReset,
@@ -150,6 +160,7 @@ fun ArScannerScreen(
         ManualDrawingContent(
             state = state,
             canUseArCore = arReady,
+            isCheckingArCore = state.capabilities.arCoreStatus == ArCoreSupportStatus.CHECKING,
             canInstallArCore = state.capabilities.arCoreStatus == ArCoreSupportStatus.NEEDS_INSTALL,
             onInstallArCore = {
                 val activity = context as? Activity
@@ -157,7 +168,7 @@ fun ArScannerScreen(
                     runCatching {
                         ArCoreApk.getInstance().requestInstall(activity, true)
                     }
-                    onRefreshCapabilities()
+                    // MainActivity ON_RESUME automatically re-probes ARCore when returning from Play Store
                 }
             },
             onPlaceManualCorner = onPlaceManualCorner,
@@ -248,8 +259,12 @@ private fun CameraPermissionPrompt(
 @Composable
 private fun LiveArCoreScannerContent(
     state: RoomScanUiState,
+    onArSessionStarted: (Long) -> Unit,
+    onArSessionClosed: (Long) -> Unit,
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
-    onPlaceArCorner: () -> Unit,
+    onAnchorCornerAdded: (Point2D, Float) -> Boolean,
+    onAnchorPlaceRejected: (String) -> Unit,
+    onCloseArPerimeter: () -> Unit,
     onAddOpening: (OpeningType) -> Unit,
     onUndo: () -> Unit,
     onReset: () -> Unit,
@@ -260,6 +275,7 @@ private fun LiveArCoreScannerContent(
 ) {
     val palette = SpatialColors.current
     val haptics = LocalHapticFeedback.current
+    val commandBus = remember { ArSessionCommandBus() }
     val scan = state.scan
     val live = scan.arLive
     val hit = live.floorHit
@@ -276,11 +292,19 @@ private fun LiveArCoreScannerContent(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // 1. Live OpenGL ES ARCore Camera Session
+        // 1. Live OpenGL ES ARCore Camera Session with real per-corner Anchor tracking
         ArCoreCameraView(
-            placedCorners = scan.corners,
-            floorElevationY = scan.arFloorElevationY,
+            commandBus = commandBus,
+            onSessionStarted = onArSessionStarted,
+            onSessionClosed = onArSessionClosed,
             onFrameState = onArCoreFrameUpdate,
+            onAnchorCornerAdded = { pt, elevY ->
+                val kept = onAnchorCornerAdded(pt, elevY)
+                if (!kept) {
+                    commandBus.requestUndoLastAnchor()
+                }
+            },
+            onAnchorPlaceRejected = onAnchorPlaceRejected,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -323,15 +347,15 @@ private fun LiveArCoreScannerContent(
             }
         }
 
-        // 3. Center ARCore Floor Hit-Test Reticle
+        // 3. Center ARCore Floor Hit-Test Reticle (circle strictly at exact screen center!)
         ArCoreFloorReticle(
             hasFloorLock = hasFloorLock,
+            hasElevationWarning = live.elevationWarningIt != null,
             distanceMeters = hit?.distanceMeters,
             hintText = live.sessionError ?: live.trackingHintIt,
             snappedToClose = scan.arPreviewSnap?.snappedToClose == true,
             snappedAngleDeg = scan.arPreviewSnap?.snappedAngleDeg,
-            unitSystem = state.unitSystem,
-            modifier = Modifier.align(Alignment.Center).padding(bottom = 36.dp)
+            unitSystem = state.unitSystem
         )
 
         // 4. Top HUD (Real ARCore Status + Mode Switch + Live Minimap)
@@ -411,7 +435,7 @@ private fun LiveArCoreScannerContent(
             LiveScanMinimap(scan = scan, unitSystem = state.unitSystem)
         }
 
-        // 5. Bottom ARCore Control Dock (Real Floor Hit Placement Only)
+        // 5. Bottom ARCore Control Dock (Real Floor Hit + ARCore Anchor Placement Only)
         ScannerControlDock(
             scan = scan,
             unitSystem = state.unitSystem,
@@ -422,12 +446,29 @@ private fun LiveArCoreScannerContent(
                 scan.arPreviewSnap?.snappedToClose == true -> "Chiudi Perimetro"
                 else -> "Fissa Angolo (${scan.corners.size + 1})"
             },
-            onPlaceCorner = onPlaceArCorner,
+            onPlaceCorner = {
+                if (!scan.isClosed && scan.arPreviewSnap?.snappedToClose == true && scan.corners.size >= 3) {
+                    onCloseArPerimeter()
+                } else {
+                    commandBus.requestPlaceCornerAnchor()
+                }
+            },
             onAddOpening = onAddOpening,
-            onUndo = onUndo,
-            onReset = onReset,
+            onUndo = {
+                if (!scan.isClosed && scan.corners.isNotEmpty()) {
+                    commandBus.requestUndoLastAnchor()
+                }
+                onUndo()
+            },
+            onReset = {
+                commandBus.requestClearAnchors()
+                onReset()
+            },
             onSetCeilingHeight = onSetCeilingHeight,
-            onSaveRoom = onSaveRoom,
+            onSaveRoom = {
+                commandBus.requestClearAnchors()
+                onSaveRoom()
+            },
             forceDarkDock = palette.isDark,
             modifier = Modifier
                 .fillMaxWidth()
@@ -446,6 +487,7 @@ private fun LiveArCoreScannerContent(
 private fun ManualDrawingContent(
     state: RoomScanUiState,
     canUseArCore: Boolean,
+    isCheckingArCore: Boolean,
     canInstallArCore: Boolean,
     onInstallArCore: () -> Unit,
     onPlaceManualCorner: (Point2D) -> Unit,
@@ -518,7 +560,11 @@ private fun ManualDrawingContent(
                     Column {
                         Text("Disegno Manuale", style = MaterialTheme.typography.titleMedium, color = palette.inkPrimary)
                         Text(
-                            text = "ARCore non disponibile · Tocca la griglia per tracciare gli angoli",
+                            text = when {
+                                isCheckingArCore -> "Verifica supporto ARCore in corso..."
+                                canInstallArCore -> "ARCore installabile · Oppure tocca la griglia per disegnare"
+                                else -> "ARCore non disponibile · Tocca la griglia per tracciare gli angoli"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.inkSecondary
                         )
@@ -754,18 +800,19 @@ private fun ManualDrawingContent(
 }
 
 @Composable
-private fun ArCoreFloorReticle(
+private fun BoxScope.ArCoreFloorReticle(
     hasFloorLock: Boolean,
+    hasElevationWarning: Boolean,
     distanceMeters: Float?,
     hintText: String,
     snappedToClose: Boolean,
     snappedAngleDeg: Int?,
-    unitSystem: UnitSystem,
-    modifier: Modifier = Modifier
+    unitSystem: UnitSystem
 ) {
     val accent by animateColorAsState(
         targetValue = when {
             snappedToClose -> Color(0xFF22C55E)
+            hasElevationWarning -> Color(0xFFF59E0B)
             hasFloorLock -> Color(0xFFE8FF2A)
             else -> Color.White.copy(alpha = 0.7f)
         },
@@ -778,43 +825,50 @@ private fun ArCoreFloorReticle(
         label = "ar_reticle_scale"
     )
 
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .graphicsLayer { scaleX = scale; scaleY = scale },
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = size.minDimension * 0.43f
-                drawCircle(color = accent.copy(alpha = if (hasFloorLock) 0.22f else 0.08f), radius = r)
-                drawCircle(color = accent, radius = r, style = Stroke(width = 3f))
-                drawCircle(color = accent, radius = 5.5f)
-            }
+    // Crosshair circle centered strictly at (viewportWidth * 0.5, viewportHeight * 0.5)
+    // with zero offset/padding so it matches hitTestArCore() pixel-for-pixel.
+    Box(
+        modifier = Modifier
+            .align(Alignment.Center)
+            .size(64.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val r = size.minDimension * 0.43f
+            drawCircle(color = accent.copy(alpha = if (hasFloorLock) 0.22f else 0.08f), radius = r)
+            drawCircle(color = accent, radius = r, style = Stroke(width = 3f))
+            drawCircle(color = accent, radius = 5.5f)
         }
-        Spacer(Modifier.height(8.dp))
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = Color(0xDE0E1017),
-            border = BorderStroke(0.8.dp, accent.copy(alpha = 0.65f))
-        ) {
-            val label = if (hasFloorLock && distanceMeters != null) {
-                val snapTag = when {
-                    snappedToClose -> " · Chiudi"
-                    snappedAngleDeg != null -> " · ${snappedAngleDeg}°"
-                    else -> ""
-                }
-                "${RoomGeometryEngine.formatLength(distanceMeters, unitSystem)}$snapTag"
-            } else {
-                hintText
+    }
+
+    // Distance/status label positioned independently below the crosshair circle.
+    Surface(
+        modifier = Modifier
+            .align(Alignment.Center)
+            .offset(y = 56.dp)
+            .padding(horizontal = 24.dp),
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xDE0E1017),
+        border = BorderStroke(0.8.dp, accent.copy(alpha = 0.65f))
+    ) {
+        val label = if (hasFloorLock && distanceMeters != null) {
+            val snapTag = when {
+                snappedToClose -> " · Chiudi"
+                snappedAngleDeg != null -> " · ${snappedAngleDeg}°"
+                else -> ""
             }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (hasFloorLock) accent else Color.White,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-            )
+            "${RoomGeometryEngine.formatLength(distanceMeters, unitSystem)}$snapTag"
+        } else {
+            hintText
         }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (hasFloorLock || hasElevationWarning) accent else Color.White,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+        )
     }
 }
 
@@ -851,11 +905,18 @@ private fun ScannerControlDock(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "H ${RoomGeometryEngine.formatLength(scan.ceilingHeightMeters, unitSystem)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = dockInk
-                )
+                Column {
+                    Text(
+                        text = "Soffitto (manuale)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = dockSec
+                    )
+                    Text(
+                        text = RoomGeometryEngine.formatLength(scan.ceilingHeightMeters, unitSystem),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = dockInk
+                    )
+                }
                 Slider(
                     value = scan.ceilingHeightMeters,
                     onValueChange = onSetCeilingHeight,

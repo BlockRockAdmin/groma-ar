@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -36,8 +37,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.linkvibes.groma.ar.ArCoreSupportStatus
 import com.linkvibes.groma.ui.components.ExportBottomSheet
 import com.linkvibes.groma.ui.components.FloatingGlassNavigationBar
 import com.linkvibes.groma.ui.screens.ArScannerScreen
@@ -95,8 +100,29 @@ private fun RoomScanApp(
 ) {
     val palette = SpatialColors.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isLiveArView = state.selectedTab == AppTab.SCANNER && state.scan.mode == ScannerMode.ARCORE
     val useDarkSystemBars = isLiveArView || state.isDarkTheme
+
+    // Re-check ARCore availability when returning from background (e.g. after installing
+    // Google Play Services for AR from Play Store) or if still in CHECKING state.
+    DisposableEffect(lifecycleOwner) {
+        var wasPaused = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> wasPaused = true
+                Lifecycle.Event.ON_RESUME -> {
+                    if (wasPaused || viewModel.uiState.value.capabilities.arCoreStatus == ArCoreSupportStatus.CHECKING) {
+                        wasPaused = false
+                        viewModel.refreshCapabilities()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(useDarkSystemBars) {
         onSystemBarDarkModeChanged(useDarkSystemBars)
@@ -164,8 +190,12 @@ private fun RoomScanApp(
 
                 AppTab.SCANNER -> ArScannerScreen(
                     state = state,
+                    onArSessionStarted = viewModel::onArSessionStarted,
+                    onArSessionClosed = viewModel::onArSessionClosed,
                     onArCoreFrameUpdate = viewModel::onArCoreFrameUpdate,
-                    onPlaceArCorner = viewModel::placeCornerFromArHit,
+                    onAnchorCornerAdded = viewModel::onAnchorCornerAdded,
+                    onAnchorPlaceRejected = viewModel::onAnchorPlaceRejected,
+                    onCloseArPerimeter = viewModel::closeArPerimeter,
                     onPlaceManualCorner = viewModel::placeCornerManual,
                     onAddOpening = viewModel::addOpeningOnLastScannedWall,
                     onUndo = viewModel::undoLastCorner,
@@ -173,7 +203,6 @@ private fun RoomScanApp(
                     onToggleSnap90 = viewModel::toggleSnap90,
                     onSelectMode = viewModel::selectScannerMode,
                     onSetCeilingHeight = viewModel::setScanCeilingHeight,
-                    onRefreshCapabilities = viewModel::refreshCapabilities,
                     onSaveRoom = viewModel::saveScannedRoom
                 )
 

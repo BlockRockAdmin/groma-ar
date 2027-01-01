@@ -20,6 +20,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.ar.core.Anchor
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
 import com.google.ar.core.Plane
@@ -29,41 +30,77 @@ import com.linkvibes.groma.domain.model.Point2D
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicLong
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
+enum class ArAnchorCommand {
+    PLACE_AT_CENTER,
+    UNDO_LAST,
+    CLEAR_ALL
+}
+
 /**
- * Full-screen live OpenGL ES ARCore Camera + Floor Plane Hit-Test View.
- * Wires ArHardwareProbe.createConfiguredSession() and ArCoreHitTester.hitTestArCore()
- * directly to the live camera frame stream.
+ * Thread-safe bridge allowing Compose/ViewModel UI actions to create, undo, or clear real
+ * ARCore Anchors strictly on the OpenGL render thread where Session.update() executes.
+ */
+class ArSessionCommandBus {
+    internal val queue = ConcurrentLinkedQueue<ArAnchorCommand>()
+
+    fun requestPlaceCornerAnchor() {
+        queue.add(ArAnchorCommand.PLACE_AT_CENTER)
+    }
+
+    fun requestUndoLastAnchor() {
+        queue.add(ArAnchorCommand.UNDO_LAST)
+    }
+
+    fun requestClearAnchors() {
+        queue.add(ArAnchorCommand.CLEAR_ALL)
+    }
+}
+
+private val sessionIdCounter = AtomicLong(1L)
+
+/**
+ * Full-screen live OpenGL ES ARCore Camera + Floor Plane Hit-Test + Anchor Tracking View.
+ * - Every corner is pinned to a real ARCore Anchor created from hitTestArCore().
+ * - Anchor poses are re-read every frame so ARCore drift corrections update room dimensions live.
+ * - Closing/disposing the session notifies the ViewModel via [onSessionClosed] so coordinates from
+ *   two separate ARCore sessions are never mixed.
  */
 @Composable
 fun ArCoreCameraView(
-    placedCorners: List<Point2D>,
-    floorElevationY: Float,
+    commandBus: ArSessionCommandBus,
+    onSessionStarted: (Long) -> Unit,
+    onSessionClosed: (Long) -> Unit,
     onFrameState: (ArCoreLiveFrameState) -> Unit,
+    onAnchorCornerAdded: (Point2D, Float) -> Unit,
+    onAnchorPlaceRejected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val latestCallback = rememberUpdatedState(onFrameState)
+    val latestOnStarted = rememberUpdatedState(onSessionStarted)
+    val latestOnClosed = rememberUpdatedState(onSessionClosed)
+    val latestOnFrame = rememberUpdatedState(onFrameState)
+    val latestOnAdded = rememberUpdatedState(onAnchorCornerAdded)
+    val latestOnRejected = rememberUpdatedState(onAnchorPlaceRejected)
 
-    val cornersRef = remember { AtomicReference<List<Point2D>>(emptyList()) }
-    cornersRef.set(placedCorners)
-    val floorYRef = remember { AtomicReference(0f) }
-    floorYRef.set(floorElevationY)
-
-    val controller = remember(context) {
+    val controller = remember(context, commandBus) {
         ArCoreGlController(
             context = context,
-            cornersRef = cornersRef,
-            floorYRef = floorYRef,
-            onFrameState = { state -> latestCallback.value(state) }
+            commandBus = commandBus,
+            onSessionStarted = { latestOnStarted.value(it) },
+            onSessionClosed = { latestOnClosed.value(it) },
+            onFrameState = { latestOnFrame.value(it) },
+            onAnchorCornerAdded = { pt, elevY -> latestOnAdded.value(pt, elevY) },
+            onAnchorPlaceRejected = { latestOnRejected.value(it) }
         )
     }
 
-    val glSurfaceView = remember(context) {
+    val glSurfaceView = remember(context, controller) {
         GLSurfaceView(context).apply {
             preserveEGLContextOnPause = true
             setEGLContextClientVersion(2)
@@ -110,15 +147,23 @@ fun ArCoreCameraView(
 
 private class ArCoreGlController(
     private val context: Context,
-    private val cornersRef: AtomicReference<List<Point2D>>,
-    private val floorYRef: AtomicReference<Float>,
-    private val onFrameState: (ArCoreLiveFrameState) -> Unit
+    private val commandBus: ArSessionCommandBus,
+    private val onSessionStarted: (Long) -> Unit,
+    private val onSessionClosed: (Long) -> Unit,
+    private val onFrameState: (ArCoreLiveFrameState) -> Unit,
+    private val onAnchorCornerAdded: (Point2D, Float) -> Unit,
+    private val onAnchorPlaceRejected: (String) -> Unit
 ) : GLSurfaceView.Renderer {
 
     private val sessionLock = Any()
     private var session: Session? = null
+    private var activeSessionId: Long = 0L
     private var isResumed = false
     private var cameraTextureBound = false
+
+    // Real ARCore Anchors owned by this session; poses update automatically every frame!
+    private val cornerAnchors = mutableListOf<Anchor>()
+    private var lastLockedFloorY: Float? = null
 
     private val backgroundRenderer = ArCoreBackgroundRenderer()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -134,11 +179,16 @@ private class ArCoreGlController(
     private val clipVec = FloatArray(4)
 
     fun resumeSession() {
+        var startedNewId: Long? = null
         synchronized(sessionLock) {
             if (session == null) {
                 session = ArHardwareProbe.createConfiguredSession(context)
                 cameraTextureBound = false
                 displayGeometryDirty = true
+                if (session != null) {
+                    activeSessionId = sessionIdCounter.getAndIncrement()
+                    startedNewId = activeSessionId
+                }
             }
             val s = session
             if (s == null) {
@@ -157,11 +207,15 @@ private class ArCoreGlController(
                 isResumed = false
                 dispatchState(
                     ArCoreLiveFrameState(
+                        sessionId = activeSessionId,
                         isTracking = false,
                         sessionError = err.message ?: "Errore avvio fotocamera ARCore."
                     )
                 )
             }
+        }
+        startedNewId?.let { id ->
+            mainHandler.post { onSessionStarted(id) }
         }
     }
 
@@ -173,13 +227,30 @@ private class ArCoreGlController(
     }
 
     fun closeSession() {
+        var closedSessionId: Long? = null
         synchronized(sessionLock) {
             isResumed = false
             cameraTextureBound = false
-            runCatching { session?.pause() }
-            runCatching { session?.close() }
-            session = null
+            detachAllAnchorsLocked()
+            commandBus.queue.clear()
+            if (session != null) {
+                closedSessionId = activeSessionId
+                runCatching { session?.pause() }
+                runCatching { session?.close() }
+                session = null
+            }
         }
+        closedSessionId?.let { id ->
+            mainHandler.post { onSessionClosed(id) }
+        }
+    }
+
+    private fun detachAllAnchorsLocked() {
+        for (a in cornerAnchors) {
+            runCatching { a.detach() }
+        }
+        cornerAnchors.clear()
+        lastLockedFloorY = null
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -201,7 +272,8 @@ private class ArCoreGlController(
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
         val frame: Frame
-        val floorPlanes: Int
+        val floorPlanes: List<Plane>
+        val currentSessionId: Long
         synchronized(sessionLock) {
             val s = session
             if (s == null || !isResumed) return
@@ -214,83 +286,159 @@ private class ArCoreGlController(
                 displayGeometryDirty = false
             }
             frame = runCatching { s.update() }.getOrElse { return }
-            floorPlanes = s.getAllTrackables(Plane::class.java).count { p ->
+            currentSessionId = activeSessionId
+            floorPlanes = s.getAllTrackables(Plane::class.java).filter { p ->
                 p.trackingState == TrackingState.TRACKING &&
                     p.subsumedBy == null &&
                     p.type == Plane.Type.HORIZONTAL_UPWARD_FACING
             }
         }
 
-        // Render live ARCore camera feed onto OpenGL viewport
         backgroundRenderer.draw(frame)
-
-        // Throttle Compose HUD telemetry to ~16 Hz for crisp responsiveness without UI jitter
-        val now = System.currentTimeMillis()
-        if (now - lastUiDispatchMs < 60L) return
-        lastUiDispatchMs = now
 
         val camera = frame.camera
         val isTracking = camera.trackingState == TrackingState.TRACKING
-        val hit = if (isTracking && viewportWidth > 0 && viewportHeight > 0) {
-            ArCoreHitTester.hitTestArCore(frame, viewportWidth * 0.5f, viewportHeight * 0.5f)
-        } else {
-            null
-        }
-        val depthSamples = if (isTracking) ArCoreHitTester.readRealDepthSamples(frame) else 0
-        val hint = if (hit != null) {
-            "Pavimento agganciato — tocca per fissare l'angolo"
-        } else if (isTracking) {
-            "Punta il mirino sul pavimento per rilevare l'angolo"
-        } else {
-            ArCoreHitTester.trackingFailureHintIt(camera.trackingFailureReason)
+
+        // Determine reference floor elevation:
+        // - If anchor #0 exists, track its continuously-updated ARCore Anchor Y (keeping lastLockedFloorY
+        //   if anchor #0 briefly pauses while behind the user).
+        // - Otherwise use the lowest tracked horizontal plane Y so tables/beds are rejected.
+        val lowestTrackedY = floorPlanes.minOfOrNull { it.centerPose.ty() }
+        val lockedFloorY = synchronized(sessionLock) {
+            val firstAnchor = cornerAnchors.firstOrNull()
+            if (firstAnchor == null) {
+                lastLockedFloorY = null
+                null
+            } else {
+                if (firstAnchor.trackingState == TrackingState.TRACKING) {
+                    lastLockedFloorY = firstAnchor.pose.ty()
+                }
+                lastLockedFloorY
+            }
         }
 
-        val projected = if (isTracking && viewportWidth > 0 && viewportHeight > 0) {
-            projectWorldCornersToScreen(frame, cornersRef.get(), floorYRef.get())
+        val hitEval = if (isTracking && viewportWidth > 0 && viewportHeight > 0) {
+            ArCoreHitTester.hitTestArCore(
+                frame = frame,
+                screenX = viewportWidth * 0.5f,
+                screenY = viewportHeight * 0.5f,
+                lockedFloorY = lockedFloorY,
+                lowestTrackedPlaneY = lowestTrackedY
+            )
         } else {
-            emptyList()
+            ArHitEvaluation.NoFloorHit
+        }
+
+        // Process pending UI Anchor commands strictly on the GL thread
+        var commandProcessed = false
+        while (true) {
+            val cmd = commandBus.queue.poll() ?: break
+            commandProcessed = true
+            when (cmd) {
+                ArAnchorCommand.CLEAR_ALL -> synchronized(sessionLock) { detachAllAnchorsLocked() }
+                ArAnchorCommand.UNDO_LAST -> synchronized(sessionLock) {
+                    if (cornerAnchors.isNotEmpty()) {
+                        val removed = cornerAnchors.removeAt(cornerAnchors.lastIndex)
+                        runCatching { removed.detach() }
+                        if (cornerAnchors.isEmpty()) {
+                            lastLockedFloorY = null
+                        }
+                    }
+                }
+                ArAnchorCommand.PLACE_AT_CENTER -> {
+                    when (hitEval) {
+                        is ArHitEvaluation.FloorHit -> {
+                            val created = runCatching { hitEval.match.hitResult.createAnchor() }.getOrNull()
+                            if (created != null) {
+                                val pose = created.pose
+                                synchronized(sessionLock) {
+                                    cornerAnchors.add(created)
+                                    if (cornerAnchors.size == 1) {
+                                        lastLockedFloorY = pose.ty()
+                                    }
+                                }
+                                val pt = Point2D(pose.tx(), pose.tz())
+                                val y = pose.ty()
+                                mainHandler.post { onAnchorCornerAdded(pt, y) }
+                            } else {
+                                mainHandler.post {
+                                    onAnchorPlaceRejected("Impossibile creare l'Anchor ARCore in questo punto.")
+                                }
+                            }
+                        }
+                        is ArHitEvaluation.RejectedElevation -> {
+                            mainHandler.post { onAnchorPlaceRejected(hitEval.reasonIt) }
+                        }
+                        ArHitEvaluation.NoFloorHit -> {
+                            mainHandler.post {
+                                onAnchorPlaceRejected("Pavimento non ancora agganciato: punta il mirino a terra.")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        if (!commandProcessed && now - lastUiDispatchMs < 60L) return
+        lastUiDispatchMs = now
+
+        val floorHit = (hitEval as? ArHitEvaluation.FloorHit)?.match?.measurement
+        val elevationWarning = (hitEval as? ArHitEvaluation.RejectedElevation)?.reasonIt
+        val depthSamples = if (isTracking) ArCoreHitTester.readRealDepthSamples(frame) else 0
+
+        val hint = when {
+            elevationWarning != null -> elevationWarning
+            floorHit != null -> "Pavimento agganciato — tocca per fissare l'angolo"
+            isTracking -> "Punta il mirino sul pavimento per rilevare l'angolo"
+            else -> ArCoreHitTester.trackingFailureHintIt(camera.trackingFailureReason)
+        }
+
+        // Read continuously updated 3D Anchor poses from ARCore (drift-corrected every frame!)
+        val updatedAnchorCorners = mutableListOf<Point2D>()
+        val projectedCorners = mutableListOf<ProjectedCorner2D>()
+        synchronized(sessionLock) {
+            if (cornerAnchors.isNotEmpty()) {
+                val canProject = isTracking && viewportWidth > 0 && viewportHeight > 0
+                if (canProject) {
+                    frame.camera.getViewMatrix(viewMatrix, 0)
+                    frame.camera.getProjectionMatrix(projMatrix, 0, 0.1f, 50f)
+                    Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+                }
+                for (anchor in cornerAnchors) {
+                    val p = anchor.pose
+                    updatedAnchorCorners.add(Point2D(p.tx(), p.tz()))
+                    if (canProject) {
+                        worldVec[0] = p.tx()
+                        worldVec[1] = p.ty()
+                        worldVec[2] = p.tz()
+                        worldVec[3] = 1f
+                        Matrix.multiplyMV(clipVec, 0, vpMatrix, 0, worldVec, 0)
+                        val w = clipVec[3]
+                        if (w > 0.05f) {
+                            val sx = ((clipVec[0] / w) + 1f) * 0.5f * viewportWidth
+                            val sy = (1f - (clipVec[1] / w)) * 0.5f * viewportHeight
+                            projectedCorners.add(ProjectedCorner2D(sx, sy))
+                        }
+                    }
+                }
+            }
         }
 
         dispatchState(
             ArCoreLiveFrameState(
+                sessionId = currentSessionId,
                 isTracking = isTracking,
                 trackingHintIt = hint,
-                floorPlanesDetected = floorPlanes,
-                floorHit = hit,
+                floorPlanesDetected = floorPlanes.size,
+                floorHit = floorHit,
+                elevationWarningIt = elevationWarning,
                 realDepthSamples = depthSamples,
-                projectedCorners = projected,
+                liveAnchorCorners = updatedAnchorCorners,
+                projectedCorners = projectedCorners,
                 sessionError = null
             )
         )
-    }
-
-    private fun projectWorldCornersToScreen(
-        frame: Frame,
-        corners: List<Point2D>,
-        floorY: Float
-    ): List<ProjectedCorner2D> {
-        if (corners.isEmpty()) return emptyList()
-        frame.camera.getViewMatrix(viewMatrix, 0)
-        frame.camera.getProjectionMatrix(projMatrix, 0, 0.1f, 50f)
-        Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
-
-        val result = ArrayList<ProjectedCorner2D>(corners.size)
-        for (c in corners) {
-            worldVec[0] = c.x
-            worldVec[1] = floorY
-            worldVec[2] = c.y
-            worldVec[3] = 1f
-            Matrix.multiplyMV(clipVec, 0, vpMatrix, 0, worldVec, 0)
-            val w = clipVec[3]
-            if (w > 0.05f) {
-                val ndcX = clipVec[0] / w
-                val ndcY = clipVec[1] / w
-                val sx = (ndcX + 1f) * 0.5f * viewportWidth
-                val sy = (1f - ndcY) * 0.5f * viewportHeight
-                result.add(ProjectedCorner2D(sx, sy))
-            }
-        }
-        return result
     }
 
     @Suppress("DEPRECATION")

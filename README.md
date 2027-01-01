@@ -1,6 +1,6 @@
-# GROMA — AR 3D Floorplan & Maquette
+# GROMA — Rilievo Ambienti con ARCore, Planimetrie 2D e Modelli 3D
 
-**GROMA** è un'app Android **100% offline** in Kotlin + Jetpack Compose per il rilievo spaziale degli ambienti: **Auto-Scan 360°**, **Planimetria 2D** quotata e **Maquette 3D** interattiva.
+**GROMA** (`com.linkvibes.groma`) è un'app Android **100% offline** in Kotlin + Jetpack Compose per rilevare gli angoli del pavimento con **Google Play Services for AR (ARCore)** o tramite **Disegno Manuale**, generare **planimetrie 2D quotate** ed esplorare il **modello 3D locale** della stanza o dell'intero appartamento.
 
 - **Showcase Web:** https://linkvibes.netlify.app/groma/
 - **Privacy Policy (Google Play):** https://linkvibes.netlify.app/groma/privacy/
@@ -8,25 +8,52 @@
 
 ---
 
+## Come funziona il rilievo
+
+- **Rilievo ARCore (su dispositivi compatibili):**
+  - Fotocamera OpenGL ES nativa con sessione `ARCore` reale (`ArCoreCameraView`).
+  - Hit-test sul centro esatto del mirino limitato ai piani orizzontali rivolti verso l'alto (`Plane.Type.HORIZONTAL_UPWARD_FACING`) alla quota del pavimento: per il primo angolo viene accettato solo il piano tracciato più basso (±5 cm), e per gli angoli successivi solo punti entro ±5 cm dalla quota del primo angolo (`FloorPlanePolicy`), scartando tavoli, letti e ripiani rialzati.
+  - Ogni angolo fissato crea un vero `Anchor` ARCore (`HitResult.createAnchor()`); le pose degli Anchor vengono rilette ad ogni frame così che eventuali correzioni di deriva di ARCore aggiornino in tempo reale le lunghezze delle pareti.
+  - Protezione di sessione (`ArScanSessionGuard`): se l'utente lascia la scheda *Rilievo* o la sessione ARCore viene ricreata durante un rilievo non salvato, gli angoli temporanei vengono azzerati con avviso esplicito per non mescolare coordinate di sessioni diverse.
+- **Disegno Manuale (senza ARCore o su scelta dell'utente):**
+  - Griglia metrica 2D interattiva per tracciare direttamente gli angoli senza alcuna simulazione AR; gli angoli in modalità manuale restano preservati al cambio scheda.
+- **Altezza soffitto manuale:**
+  - L'altezza delle pareti (da `2,20 m` a `4,00 m`) viene **impostata manualmente dall'utente** tramite lo slider dedicato nella schermata *Rilievo* (non viene misurata automaticamente dal soffitto) ed è usata per estrudere il modello 3D e calcolare volumi e superfici murali.
+- **Planimetria 2D e Modello 3D locale:**
+  - Editor 2D quotato con modifica delle lunghezze parete e aggiunta di porte e finestre.
+  - Visualizzatore 3D locale (dollhouse / isometrico su canvas nativo, non in realtà aumentata).
+  - Esportazione 100% on-device in **OBJ**, **SVG**, **Report tecnico** e **JSON** tramite `FileProvider`.
+
+---
+
 ## Architettura
 
-- **UI & State:** Jetpack Compose + Material 3 + `ViewModel` (`ui/screens`, `ui/components`, `ui/viewmodel`)
-- **Hybrid AR / Camera Pipeline (`ar/`):**
-  - `ArHardwareProbe` — rilevamento automatico del supporto ARCore / Depth sul dispositivo
-  - `ArScanner` / `HybridRaycaster` — pipeline ibrida ARCore + CameraX con fallback automatico Spazio 3D
-- **Geometry Engine (`domain/geometry`, `domain/model`):** calcolo locale di pareti, perimetro, superfici e coordinate 2D/3D
-- **Local Persistence & Export (`data/`):** salvataggio ed esportazione 100% on-device tramite `kotlinx.serialization` e `FileProvider` (zero cloud, zero tracker)
+- **UI & State (`ui/`):** Jetpack Compose + Material 3 + `RoomScanViewModel` (`ui/screens`, `ui/components`, `ui/theme`, `ui/viewmodel`)
+- **Pipeline ARCore (`ar/`):**
+  - `ArHardwareProbe` — verifica asincrona del supporto ARCore (con polling su `UNKNOWN_CHECKING` e refresh su `ON_RESUME` dopo installazione) e della Depth API
+  - `ArCoreCameraView` — sessione OpenGL ES ARCore, proiezione angoli e gestione ciclo di vita degli `Anchor`
+  - `ArCoreHitTester` — hit-test sul pavimento + lettura di campioni reali da Depth API / PointCloud
+  - `FloorPlanePolicy` & `ArScanSessionGuard` — filtro quota pavimento (±5 cm) e guardia contro interruzione/cambio sessione
+- **Motore Geometrico (`domain/geometry`, `domain/model`):** calcolo locale di aree (Shoelace), triangolazione ear-clipping, lunghezze pareti, snap ortogonale ed esportazione OBJ/SVG
+- **Persistenza & Export (`data/`):** salvataggio locale `kotlinx.serialization` e condivisione offline tramite `FileProvider`
 
-## Requisiti Build
+---
+
+## Requisiti Build & Firma Release
 
 - Android Studio / JDK 21
 - Android SDK `compileSdk 36`, `minSdk 26`, `targetSdk 36`
 
 ```bash
-./gradlew assembleDebug
 ./gradlew testDebugUnitTest
+./gradlew assembleDebug
+./gradlew lintVitalRelease assembleRelease bundleRelease
 ```
+
+Per firmare la build release, copia `keystore.properties.example` in `keystore.properties` (file ignorato da git) e compila i parametri del tuo keystore di caricamento.
+
+---
 
 ## Privacy
 
-GROMA elabora il flusso fotocamera (`android.permission.CAMERA`) esclusivamente in locale sul dispositivo. Nessun dato, foto o telemetria viene mai inviata a server esterni. Consulta la [Privacy Policy completa](https://linkvibes.netlify.app/groma/privacy/).
+GROMA richiede esclusivamente il permesso `android.permission.CAMERA`, imposta `android:allowBackup="false"`, non usa permessi di rete e non invia dati, immagini o telemetria a server esterni. La schermata principale mostra l'informativa ARCore richiesta dalle [linee guida sulla privacy di Google ARCore](https://developers.google.com/ar/develop/privacy-requirements). Consulta la [Privacy Policy completa](https://linkvibes.netlify.app/groma/privacy/).

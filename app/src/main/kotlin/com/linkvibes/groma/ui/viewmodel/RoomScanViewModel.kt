@@ -6,7 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.linkvibes.groma.ar.ArCoreLiveFrameState
 import com.linkvibes.groma.ar.ArCoreSupportStatus
 import com.linkvibes.groma.ar.ArHardwareProbe
+import com.linkvibes.groma.ar.ArScanSessionGuard
 import com.linkvibes.groma.ar.DeviceArCapabilities
+import com.linkvibes.groma.ar.rebuildCornersFromAnchors
 import com.linkvibes.groma.data.ExportFormat
 import com.linkvibes.groma.data.ExportManager
 import com.linkvibes.groma.data.ExportResult
@@ -23,6 +25,7 @@ import com.linkvibes.groma.domain.model.RoomModel
 import com.linkvibes.groma.domain.model.SnapResult
 import com.linkvibes.groma.domain.model.UnitSystem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,10 +50,12 @@ data class ActiveScanState(
     val category: RoomCategory = RoomCategory.LIVING,
     val ceilingHeightMeters: Float = 2.70f,
     val corners: List<Point2D> = emptyList(),
+    val rawAnchorCorners: List<Point2D> = emptyList(),
     val openings: List<Opening> = emptyList(),
     val isClosed: Boolean = false,
     val snap90Enabled: Boolean = false,
     val mode: ScannerMode = ScannerMode.MANUAL,
+    val arSessionId: Long? = null,
     val arFloorElevationY: Float = 0f,
     val arLive: ArCoreLiveFrameState = ArCoreLiveFrameState(),
     val arPreviewSnap: SnapResult? = null,
@@ -90,6 +95,7 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
     private val repository = ProjectRepository(application)
     private val _uiState = MutableStateFlow(RoomScanUiState())
     val uiState: StateFlow<RoomScanUiState> = _uiState.asStateFlow()
+    private var capabilitiesJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -117,20 +123,27 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshCapabilities() {
-        viewModelScope.launch(Dispatchers.Default) {
-            val caps = ArHardwareProbe.inspect(getApplication())
+        capabilitiesJob?.cancel()
+        capabilitiesJob = viewModelScope.launch(Dispatchers.Default) {
+            val caps = ArHardwareProbe.inspectAsync(getApplication())
             _uiState.update { state ->
-                val defaultMode = if (caps.arCoreStatus == ArCoreSupportStatus.READY) {
-                    ScannerMode.ARCORE
-                } else {
-                    ScannerMode.MANUAL
+                val nextMode = when {
+                    state.scan.corners.isNotEmpty() -> state.scan.mode
+                    caps.arCoreStatus == ArCoreSupportStatus.READY -> ScannerMode.ARCORE
+                    caps.arCoreStatus == ArCoreSupportStatus.CHECKING -> state.scan.mode
+                    else -> ScannerMode.MANUAL
                 }
-                val nextMode = if (state.scan.corners.isEmpty()) defaultMode else state.scan.mode
+                val nextSnap = when {
+                    state.scan.corners.isNotEmpty() -> state.scan.snap90Enabled
+                    nextMode == ScannerMode.ARCORE -> false
+                    nextMode == ScannerMode.MANUAL -> true
+                    else -> state.scan.snap90Enabled
+                }
                 state.copy(
                     capabilities = caps,
                     scan = state.scan.copy(
                         mode = nextMode,
-                        snap90Enabled = if (nextMode == ScannerMode.MANUAL && state.scan.corners.isEmpty()) true else state.scan.snap90Enabled
+                        snap90Enabled = nextSnap
                     )
                 )
             }
@@ -138,7 +151,29 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectTab(tab: AppTab) {
-        _uiState.update { it.copy(selectedTab = tab, statusBanner = null) }
+        _uiState.update { state ->
+            if (state.selectedTab == AppTab.SCANNER && tab != AppTab.SCANNER) {
+                val s = state.scan
+                val guard = ArScanSessionGuard.onArSessionClosed(
+                    isArCoreMode = s.mode == ScannerMode.ARCORE,
+                    placedCorners = s.corners
+                )
+                if (guard.shouldResetArScan) {
+                    val nextIdx = (state.activeProject?.rooms?.size ?: 0) + 1
+                    return@update state.copy(
+                        selectedTab = tab,
+                        scan = ActiveScanState(
+                            roomName = "Stanza $nextIdx",
+                            mode = s.mode,
+                            snap90Enabled = s.snap90Enabled,
+                            ceilingHeightMeters = s.ceilingHeightMeters
+                        ),
+                        statusBanner = guard.warningMessageIt
+                    )
+                }
+            }
+            state.copy(selectedTab = tab, statusBanner = null)
+        }
     }
 
     fun selectProject(projectId: String) {
@@ -306,17 +341,95 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun onArSessionStarted(sessionId: Long) {
+        _uiState.update { state ->
+            val s = state.scan
+            val guard = ArScanSessionGuard.onNewArSessionStarted(
+                isArCoreMode = s.mode == ScannerMode.ARCORE,
+                previousSessionId = s.arSessionId,
+                newSessionId = sessionId,
+                placedCorners = s.corners
+            )
+            if (guard.shouldResetArScan) {
+                val nextIdx = (state.activeProject?.rooms?.size ?: 0) + 1
+                state.copy(
+                    scan = ActiveScanState(
+                        roomName = "Stanza $nextIdx",
+                        mode = s.mode,
+                        snap90Enabled = s.snap90Enabled,
+                        ceilingHeightMeters = s.ceilingHeightMeters,
+                        arSessionId = sessionId
+                    ),
+                    statusBanner = guard.warningMessageIt
+                )
+            } else {
+                state.copy(scan = s.copy(arSessionId = sessionId))
+            }
+        }
+    }
+
+    fun onArSessionClosed(closedSessionId: Long) {
+        _uiState.update { state ->
+            val s = state.scan
+            if (s.arSessionId != null && s.arSessionId != closedSessionId) {
+                return@update state
+            }
+            val guard = ArScanSessionGuard.onArSessionClosed(
+                isArCoreMode = s.mode == ScannerMode.ARCORE,
+                placedCorners = s.corners
+            )
+            if (guard.shouldResetArScan) {
+                val nextIdx = (state.activeProject?.rooms?.size ?: 0) + 1
+                state.copy(
+                    scan = ActiveScanState(
+                        roomName = "Stanza $nextIdx",
+                        mode = s.mode,
+                        snap90Enabled = s.snap90Enabled,
+                        ceilingHeightMeters = s.ceilingHeightMeters,
+                        arSessionId = null
+                    ),
+                    statusBanner = guard.warningMessageIt
+                )
+            } else {
+                state.copy(
+                    scan = s.copy(
+                        arSessionId = null,
+                        arLive = ArCoreLiveFrameState(),
+                        arPreviewSnap = null
+                    )
+                )
+            }
+        }
+    }
+
     fun onArCoreFrameUpdate(frameState: ArCoreLiveFrameState) {
         _uiState.update { state ->
             val s = state.scan
             if (s.mode != ScannerMode.ARCORE) return@update state
+            if (s.arSessionId != null && frameState.sessionId != 0L && frameState.sessionId != s.arSessionId) {
+                return@update state
+            }
+
+            // Re-read continuously updated ARCore Anchor poses so drift corrections refine
+            // every wall length and floor area live.
+            val hasSyncedAnchors = frameState.liveAnchorCorners.isNotEmpty() &&
+                frameState.liveAnchorCorners.size == s.rawAnchorCorners.size
+            val updatedRawAnchors = if (hasSyncedAnchors) frameState.liveAnchorCorners else s.rawAnchorCorners
+            val updatedCorners = if (hasSyncedAnchors) {
+                rebuildCornersFromAnchors(updatedRawAnchors, s.snap90Enabled)
+            } else {
+                s.corners
+            }
+
             val hit = frameState.floorHit
             val previewSnap = hit?.let {
-                RoomGeometryEngine.snapCorner(it.floorPoint, s.corners, s.snap90Enabled)
+                RoomGeometryEngine.snapCorner(it.floorPoint, updatedCorners, s.snap90Enabled)
             }
             val maxRealDepth = maxOf(s.realDepthSamplesCount, frameState.realDepthSamples)
             state.copy(
                 scan = s.copy(
+                    corners = updatedCorners,
+                    rawAnchorCorners = updatedRawAnchors,
                     arLive = frameState,
                     arPreviewSnap = previewSnap,
                     arFloorElevationY = hit?.floorElevationY ?: s.arFloorElevationY,
@@ -330,10 +443,21 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { state ->
             val s = state.scan
             val nextSnapEnabled = !s.snap90Enabled
-            val previewSnap = s.arLive.floorHit?.let {
-                RoomGeometryEngine.snapCorner(it.floorPoint, s.corners, nextSnapEnabled)
+            val updatedCorners = if (s.mode == ScannerMode.ARCORE && s.rawAnchorCorners.isNotEmpty()) {
+                rebuildCornersFromAnchors(s.rawAnchorCorners, nextSnapEnabled)
+            } else {
+                s.corners
             }
-            state.copy(scan = s.copy(snap90Enabled = nextSnapEnabled, arPreviewSnap = previewSnap))
+            val previewSnap = s.arLive.floorHit?.let {
+                RoomGeometryEngine.snapCorner(it.floorPoint, updatedCorners, nextSnapEnabled)
+            }
+            state.copy(
+                scan = s.copy(
+                    corners = updatedCorners,
+                    snap90Enabled = nextSnapEnabled,
+                    arPreviewSnap = previewSnap
+                )
+            )
         }
     }
 
@@ -344,33 +468,50 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Places a room corner strictly from a live ARCore floor-plane hit-test while moving the phone.
+     * Records a corner anchored to a real ARCore Anchor on the validated floor plane.
+     * Returns true if kept as a new distinct corner anchor, or false if the tap closed the
+     * perimeter (or was ignored) so the GL controller can detach the redundant closing anchor.
      */
-    fun placeCornerFromArHit() {
+    fun onAnchorCornerAdded(rawPoint: Point2D, floorElevationY: Float): Boolean {
+        var keptAnchor = false
         _uiState.update { state ->
             val s = state.scan
             if (s.mode != ScannerMode.ARCORE || s.isClosed) return@update state
-            val hit = s.arLive.floorHit
-            if (!s.arLive.isTracking || hit == null) {
-                return@update state.copy(
-                    statusBanner = "Punta il telefono sul pavimento finché il mirino non aggancia il piano."
-                )
-            }
-            val snap = RoomGeometryEngine.snapCorner(hit.floorPoint, s.corners, s.snap90Enabled)
+            val snap = RoomGeometryEngine.snapCorner(rawPoint, s.corners, s.snap90Enabled)
             if (snap.snappedToClose && s.corners.size >= 3) {
                 return@update state.copy(
                     scan = s.copy(isClosed = true),
                     statusBanner = "Perimetro chiuso su pavimento AR. Salva la stanza."
                 )
             }
+            keptAnchor = true
+            val nextRaw = s.rawAnchorCorners + rawPoint
+            val nextCorners = rebuildCornersFromAnchors(nextRaw, s.snap90Enabled)
             state.copy(
                 scan = s.copy(
-                    corners = s.corners + snap.point,
-                    arFloorElevationY = hit.floorElevationY,
-                    arCornerCount = s.arCornerCount + 1
+                    corners = nextCorners,
+                    rawAnchorCorners = nextRaw,
+                    arFloorElevationY = floorElevationY,
+                    arCornerCount = nextRaw.size
                 )
             )
         }
+        return keptAnchor
+    }
+
+    fun closeArPerimeter() {
+        _uiState.update { state ->
+            val s = state.scan
+            if (s.mode != ScannerMode.ARCORE || s.isClosed || s.corners.size < 3) return@update state
+            state.copy(
+                scan = s.copy(isClosed = true),
+                statusBanner = "Perimetro chiuso su pavimento AR. Salva la stanza."
+            )
+        }
+    }
+
+    fun onAnchorPlaceRejected(reasonIt: String) {
+        _uiState.update { it.copy(statusBanner = reasonIt) }
     }
 
     /**
@@ -428,13 +569,19 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             when {
                 s.isClosed -> state.copy(scan = s.copy(isClosed = false))
                 s.corners.isNotEmpty() -> {
-                    val trimmed = s.corners.dropLast(1)
+                    val trimmedRaw = if (s.mode == ScannerMode.ARCORE) s.rawAnchorCorners.dropLast(1) else s.rawAnchorCorners
+                    val trimmed = if (s.mode == ScannerMode.ARCORE) {
+                        rebuildCornersFromAnchors(trimmedRaw, s.snap90Enabled)
+                    } else {
+                        s.corners.dropLast(1)
+                    }
                     val trimmedOpenings = s.openings.filter { it.wallIndex < (trimmed.size - 1).coerceAtLeast(0) }
                     state.copy(
                         scan = s.copy(
                             corners = trimmed,
+                            rawAnchorCorners = trimmedRaw,
                             openings = trimmedOpenings,
-                            arCornerCount = (s.arCornerCount - 1).coerceAtLeast(0)
+                            arCornerCount = trimmedRaw.size
                         )
                     )
                 }
@@ -451,7 +598,8 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                     roomName = "Stanza $nextIdx",
                     mode = state.scan.mode,
                     snap90Enabled = state.scan.snap90Enabled,
-                    ceilingHeightMeters = state.scan.ceilingHeightMeters
+                    ceilingHeightMeters = state.scan.ceilingHeightMeters,
+                    arSessionId = state.scan.arSessionId
                 )
             )
         }

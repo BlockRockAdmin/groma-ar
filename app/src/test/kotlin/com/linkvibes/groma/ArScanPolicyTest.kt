@@ -1,0 +1,230 @@
+package com.linkvibes.groma
+
+import com.google.ar.core.ArCoreApk
+import com.linkvibes.groma.ar.ArCoreSupportStatus
+import com.linkvibes.groma.ar.ArHardwareProbe
+import com.linkvibes.groma.ar.ArScanSessionGuard
+import com.linkvibes.groma.ar.FloorElevationCheck
+import com.linkvibes.groma.ar.FloorPlanePolicy
+import com.linkvibes.groma.ar.rebuildCornersFromAnchors
+import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
+import com.linkvibes.groma.domain.model.Point2D
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ArScanPolicyTest {
+
+    // --- Floor Elevation Policy (Tables / Beds Rejection) ---
+
+    @Test
+    fun firstCorner_acceptsLowestTrackedFloorPlaneWithinTolerance() {
+        val result = FloorPlanePolicy.evaluate(
+            hitY = -1.19f,
+            lockedFloorY = null,
+            lowestTrackedPlaneY = -1.20f
+        )
+        assertTrue(result is FloorElevationCheck.Accepted)
+        assertEquals(-1.20f, (result as FloorElevationCheck.Accepted).referenceFloorY, 0.001f)
+    }
+
+    @Test
+    fun firstCorner_rejectsElevatedTableAndBedPlanes() {
+        val tableCheck = FloorPlanePolicy.evaluate(
+            hitY = -0.45f, // +75 cm table above -1.20 m floor
+            lockedFloorY = null,
+            lowestTrackedPlaneY = -1.20f
+        )
+        assertTrue(tableCheck is FloorElevationCheck.RejectedTooHighOrOffPlane)
+        val tableReject = tableCheck as FloorElevationCheck.RejectedTooHighOrOffPlane
+        assertEquals(0.75f, tableReject.deltaMeters, 0.005f)
+        assertTrue(tableReject.reasonIt.contains("Piano rialzato"))
+
+        val bedCheck = FloorPlanePolicy.evaluate(
+            hitY = -0.70f, // +50 cm bed above -1.20 m floor
+            lockedFloorY = null,
+            lowestTrackedPlaneY = -1.20f
+        )
+        assertTrue(bedCheck is FloorElevationCheck.RejectedTooHighOrOffPlane)
+        assertEquals(0.50f, (bedCheck as FloorElevationCheck.RejectedTooHighOrOffPlane).deltaMeters, 0.005f)
+    }
+
+    @Test
+    fun subsequentCorners_acceptWithinFiveCmOfLockedFloor() {
+        val slightlyHigher = FloorPlanePolicy.evaluate(
+            hitY = -1.155f, // +4.5 cm
+            lockedFloorY = -1.20f,
+            lowestTrackedPlaneY = -1.22f
+        )
+        assertTrue(slightlyHigher is FloorElevationCheck.Accepted)
+
+        val slightlyLower = FloorPlanePolicy.evaluate(
+            hitY = -1.248f, // -4.8 cm
+            lockedFloorY = -1.20f,
+            lowestTrackedPlaneY = -1.25f
+        )
+        assertTrue(slightlyLower is FloorElevationCheck.Accepted)
+    }
+
+    @Test
+    fun subsequentCorners_rejectOffFloorHitsBeyondFiveCm() {
+        val slightlyTooHigh = FloorPlanePolicy.evaluate(
+            hitY = -1.12f, // +8 cm above locked floor
+            lockedFloorY = -1.20f,
+            lowestTrackedPlaneY = -1.20f
+        )
+        assertTrue(slightlyTooHigh is FloorElevationCheck.RejectedTooHighOrOffPlane)
+        val rejectHigh = slightlyTooHigh as FloorElevationCheck.RejectedTooHighOrOffPlane
+        assertEquals(0.08f, rejectHigh.deltaMeters, 0.005f)
+        assertTrue(rejectHigh.reasonIt.contains("Quota diversa dal pavimento"))
+
+        val belowFloor = FloorPlanePolicy.evaluate(
+            hitY = -1.35f, // -15 cm below locked floor
+            lockedFloorY = -1.20f,
+            lowestTrackedPlaneY = -1.35f
+        )
+        assertTrue(belowFloor is FloorElevationCheck.RejectedTooHighOrOffPlane)
+        assertEquals(-0.15f, (belowFloor as FloorElevationCheck.RejectedTooHighOrOffPlane).deltaMeters, 0.005f)
+    }
+
+    // --- Interrupted AR Scan Guard (Tab Switch & Activity Recreation) ---
+
+    @Test
+    fun tabSwitchOrSessionClose_resetsUnsavedArCoreScanAndWarnsUser() {
+        val corners = listOf(Point2D(0f, 0f), Point2D(3.2f, 0f))
+        val eval = ArScanSessionGuard.onArSessionClosed(
+            isArCoreMode = true,
+            placedCorners = corners
+        )
+        assertTrue(eval.shouldResetArScan)
+        assertEquals(ArScanSessionGuard.INTERRUPTED_TAB_WARNING_IT, eval.warningMessageIt)
+    }
+
+    @Test
+    fun tabSwitchOrSessionClose_preservesManualDrawingCornersWithoutWarning() {
+        val corners = listOf(Point2D(0f, 0f), Point2D(4.0f, 0f), Point2D(4.0f, 3.0f))
+        val eval = ArScanSessionGuard.onArSessionClosed(
+            isArCoreMode = false,
+            placedCorners = corners
+        )
+        assertFalse(eval.shouldResetArScan)
+        assertNull(eval.warningMessageIt)
+    }
+
+    @Test
+    fun tabSwitchOrSessionClose_doesNotWarnWhenNoArCornersPlaced() {
+        val eval = ArScanSessionGuard.onArSessionClosed(
+            isArCoreMode = true,
+            placedCorners = emptyList()
+        )
+        assertFalse(eval.shouldResetArScan)
+        assertNull(eval.warningMessageIt)
+    }
+
+    @Test
+    fun newArSessionStarted_resetsCornersWhenSessionIdDiffersAfterRecreation() {
+        val corners = listOf(Point2D(0f, 0f), Point2D(2.5f, 0.1f))
+        val eval = ArScanSessionGuard.onNewArSessionStarted(
+            isArCoreMode = true,
+            previousSessionId = 1L,
+            newSessionId = 2L,
+            placedCorners = corners
+        )
+        assertTrue(eval.shouldResetArScan)
+        assertEquals(ArScanSessionGuard.RECREATED_SESSION_WARNING_IT, eval.warningMessageIt)
+    }
+
+    @Test
+    fun newArSessionStarted_keepsCornersForSameSessionOrInitialSessionStart() {
+        val corners = listOf(Point2D(0f, 0f), Point2D(2.5f, 0f))
+        val sameSession = ArScanSessionGuard.onNewArSessionStarted(
+            isArCoreMode = true,
+            previousSessionId = 7L,
+            newSessionId = 7L,
+            placedCorners = corners
+        )
+        assertFalse(sameSession.shouldResetArScan)
+        assertNull(sameSession.warningMessageIt)
+
+        val firstStart = ArScanSessionGuard.onNewArSessionStarted(
+            isArCoreMode = true,
+            previousSessionId = null,
+            newSessionId = 1L,
+            placedCorners = corners
+        )
+        assertFalse(firstStart.shouldResetArScan)
+        assertNull(firstStart.warningMessageIt)
+    }
+
+    // --- Live ARCore Anchor Pose Updates ---
+
+    @Test
+    fun rebuildCornersFromAnchors_reflectsLiveArCoreDriftCorrection() {
+        val initialAnchors = listOf(
+            Point2D(0.00f, 0.00f),
+            Point2D(3.92f, 0.00f),
+            Point2D(3.92f, 3.00f)
+        )
+        val initialCorners = rebuildCornersFromAnchors(initialAnchors, snap90Enabled = false)
+        assertEquals(3.92f, RoomGeometryEngine.distance(initialCorners[0], initialCorners[1]), 0.01f)
+
+        // Simulate ARCore updating anchor poses after relocalization / loop closure
+        val refinedAnchors = listOf(
+            Point2D(0.00f, 0.00f),
+            Point2D(4.05f, 0.00f),
+            Point2D(4.05f, 3.02f)
+        )
+        val refinedCorners = rebuildCornersFromAnchors(refinedAnchors, snap90Enabled = false)
+        assertEquals(3, refinedCorners.size)
+        assertEquals(4.05f, RoomGeometryEngine.distance(refinedCorners[0], refinedCorners[1]), 0.01f)
+        assertEquals(3.02f, RoomGeometryEngine.distance(refinedCorners[1], refinedCorners[2]), 0.01f)
+    }
+
+    @Test
+    fun rebuildCornersFromAnchors_withSnap90_neverCollapsesDistinctAnchors() {
+        val anchors = listOf(
+            Point2D(0.00f, 0.00f),
+            Point2D(4.00f, 0.08f),
+            Point2D(3.95f, 3.00f),
+            Point2D(0.05f, 2.96f)
+        )
+        val snapped = rebuildCornersFromAnchors(anchors, snap90Enabled = true)
+        assertEquals(4, snapped.size)
+        assertEquals(0.00f, snapped[1].y, 0.02f)
+        assertEquals(4.00f, snapped[2].x, 0.02f)
+    }
+
+    // --- ARCore Availability Mapping ---
+
+    @Test
+    fun arCoreAvailabilityMapping_preservesUnknownCheckingAndMapsInstallStates() {
+        assertEquals(
+            ArCoreSupportStatus.CHECKING,
+            ArHardwareProbe.mapAvailability(ArCoreApk.Availability.UNKNOWN_CHECKING)
+        )
+        assertEquals(
+            ArCoreSupportStatus.READY,
+            ArHardwareProbe.mapAvailability(ArCoreApk.Availability.SUPPORTED_INSTALLED)
+        )
+        assertEquals(
+            ArCoreSupportStatus.NEEDS_INSTALL,
+            ArHardwareProbe.mapAvailability(ArCoreApk.Availability.SUPPORTED_NOT_INSTALLED)
+        )
+        assertEquals(
+            ArCoreSupportStatus.NEEDS_INSTALL,
+            ArHardwareProbe.mapAvailability(ArCoreApk.Availability.SUPPORTED_APK_TOO_OLD)
+        )
+        assertEquals(
+            ArCoreSupportStatus.UNSUPPORTED,
+            ArHardwareProbe.mapAvailability(ArCoreApk.Availability.UNSUPPORTED_DEVICE_NOT_CAPABLE)
+        )
+        assertEquals(
+            ArCoreSupportStatus.UNSUPPORTED,
+            ArHardwareProbe.mapAvailability(null)
+        )
+        assertNotNull(ArCoreSupportStatus.CHECKING.labelIt)
+    }
+}
