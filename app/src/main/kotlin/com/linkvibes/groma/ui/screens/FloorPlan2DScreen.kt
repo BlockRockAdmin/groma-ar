@@ -7,6 +7,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,8 +27,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CenterFocusWeak
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoorFront
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Window
@@ -38,7 +45,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,16 +58,20 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
+import com.linkvibes.groma.domain.model.Bounds2D
 import com.linkvibes.groma.domain.model.FurnitureItem
 import com.linkvibes.groma.domain.model.FurnitureType
 import com.linkvibes.groma.domain.model.OpeningType
@@ -82,10 +95,15 @@ fun FloorPlan2DScreen(
     onSetWholeHouse: (Boolean) -> Unit,
     onSelectRoom: (String) -> Unit,
     onUpdateWallLength: (String, Int, Float) -> Unit,
+    onMoveRoomCorner: (String, Int, Point2D, Boolean) -> Boolean,
+    onRemoveRoomCorner: (String, Int) -> Unit,
+    onInsertCornerOnWall: (String, Int) -> Unit,
+    onSquareUpRoom: (String) -> Unit,
     onAddOpening: (String, Int, OpeningType) -> Unit,
     onOpenExport: () -> Unit
 ) {
     val palette = SpatialColors.current
+    val haptics = LocalHapticFeedback.current
     val project = state.activeProject
     val roomsToShow = remember(project, state.selectedRoomId, state.showWholeHouseIn2D) {
         when {
@@ -99,6 +117,11 @@ fun FloorPlan2DScreen(
     var targetPanX by remember { mutableFloatStateOf(0f) }
     var targetPanY by remember { mutableFloatStateOf(0f) }
     var selectedWallIdx by remember(state.selectedRoomId) { mutableIntStateOf(0) }
+    var editCornersMode by remember(state.selectedRoomId) { mutableStateOf(false) }
+    var snapCornersOnDrag by remember { mutableStateOf(true) }
+    var selectedCornerIdx by remember(state.selectedRoomId) { mutableIntStateOf(0) }
+    var draggingCornerIdx by remember { mutableIntStateOf(-1) }
+    var frozenDragBounds by remember { mutableStateOf<Bounds2D?>(null) }
 
     val smoothZoom by animateFloatAsState(
         targetValue = targetZoom,
@@ -117,11 +140,17 @@ fun FloorPlan2DScreen(
     )
 
     val revealScale = rememberSpringEntranceProgress(key = "${state.showWholeHouseIn2D}_${state.selectedRoomId}")
+    val latestRooms by rememberUpdatedState(roomsToShow)
+    val latestSelectedRoom by rememberUpdatedState(state.selectedRoom)
+    val latestZoom by rememberUpdatedState(smoothZoom)
+    val latestPan by rememberUpdatedState(Offset(smoothPanX, smoothPanY))
+    val latestSnapOnDrag by rememberUpdatedState(snapCornersOnDrag)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvasBg)
+            .navigationBarsPadding()
             .padding(bottom = 94.dp)
     ) {
         // Top Bar
@@ -136,7 +165,9 @@ fun FloorPlan2DScreen(
                 options = listOf("Casa Intera", "Stanza"),
                 selectedIndex = if (state.showWholeHouseIn2D) 0 else 1,
                 onSelect = { idx ->
-                    onSetWholeHouse(idx == 0)
+                    val whole = idx == 0
+                    if (whole) editCornersMode = false
+                    onSetWholeHouse(whole)
                     targetZoom = 1f
                     targetPanX = 0f
                     targetPanY = 0f
@@ -144,9 +175,46 @@ fun FloorPlan2DScreen(
                 modifier = Modifier.weight(1f)
             )
 
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (state.selectedRoom != null) {
+                    Surface(
+                        modifier = Modifier.springBounce(onClick = {
+                            val next = !editCornersMode
+                            editCornersMode = next
+                            if (next && state.showWholeHouseIn2D) {
+                                onSetWholeHouse(false)
+                                targetZoom = 1f
+                                targetPanX = 0f
+                                targetPanY = 0f
+                            }
+                        }),
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (editCornersMode) palette.spatialBlue else palette.surfacePure,
+                        shadowElevation = 2.dp,
+                        border = BorderStroke(0.6.dp, if (editCornersMode) palette.spatialBlue else palette.hairline)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                if (editCornersMode) Icons.Outlined.Check else Icons.Outlined.Edit,
+                                contentDescription = "Modifica angoli",
+                                tint = if (editCornersMode) palette.onPrimaryAccent else palette.inkPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (editCornersMode) "Fine" else "Angoli",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (editCornersMode) palette.onPrimaryAccent else palette.inkPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
                 Surface(
                     modifier = Modifier.springBounce(onClick = { targetZoom = 1f; targetPanX = 0f; targetPanY = 0f }),
                     shape = CircleShape,
@@ -227,18 +295,91 @@ fun FloorPlan2DScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(24.dp))
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, gesturePan, gestureZoom, _ ->
-                            targetZoom = (targetZoom * gestureZoom).coerceIn(0.6f, 4.5f)
-                            targetPanX += gesturePan.x
-                            targetPanY += gesturePan.y
+                    .pointerInput(editCornersMode) {
+                        if (editCornersMode) {
+                            var activeDragScale = 1f
+                            var activeDragWorld = Point2D(0f, 0f)
+                            detectDragGestures(
+                                onDragStart = { startOffset ->
+                                    val room = latestSelectedRoom ?: return@detectDragGestures
+                                    val currentRooms = latestRooms
+                                    if (currentRooms.isEmpty()) return@detectDragGestures
+                                    val bounds = RoomGeometryEngine.computeHouseBounds(currentRooms)
+                                    val marginPx = 76f
+                                    val baseScale = minOf(
+                                        (size.width - marginPx * 2) / bounds.width,
+                                        (size.height - marginPx * 2) / bounds.height
+                                    ).coerceAtLeast(18f)
+                                    val scale = baseScale * latestZoom
+                                    val ox = size.width * 0.5f - bounds.centerX * scale + latestPan.x
+                                    val oy = size.height * 0.5f - bounds.centerY * scale + latestPan.y
+
+                                    val wc = RoomGeometryEngine.worldCorners(room)
+                                    var bestIdx = -1
+                                    var bestDist = 72f // generous touch radius for grabbing corners
+                                    wc.forEachIndexed { idx, pt ->
+                                        val px = Offset(ox + pt.x * scale, oy + pt.y * scale)
+                                        val d = (px - startOffset).getDistance()
+                                        if (d < bestDist) {
+                                            bestDist = d
+                                            bestIdx = idx
+                                        }
+                                    }
+                                    if (bestIdx >= 0) {
+                                        draggingCornerIdx = bestIdx
+                                        selectedCornerIdx = bestIdx
+                                        frozenDragBounds = bounds
+                                        activeDragScale = scale
+                                        activeDragWorld = wc[bestIdx]
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    } else {
+                                        draggingCornerIdx = -1
+                                        frozenDragBounds = null
+                                    }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    val idx = draggingCornerIdx
+                                    val room = latestSelectedRoom
+                                    if (idx >= 0 && room != null) {
+                                        change.consume()
+                                        val nextWorld = Point2D(
+                                            activeDragWorld.x + dragAmount.x / activeDragScale,
+                                            activeDragWorld.y + dragAmount.y / activeDragScale
+                                        )
+                                        if (onMoveRoomCorner(room.id, idx, nextWorld, latestSnapOnDrag)) {
+                                            activeDragWorld = nextWorld
+                                        }
+                                    } else {
+                                        targetPanX += dragAmount.x
+                                        targetPanY += dragAmount.y
+                                    }
+                                },
+                                onDragEnd = {
+                                    draggingCornerIdx = -1
+                                    frozenDragBounds = null
+                                },
+                                onDragCancel = {
+                                    draggingCornerIdx = -1
+                                    frozenDragBounds = null
+                                }
+                            )
+                        } else {
+                            detectTransformGestures { _, gesturePan, gestureZoom, _ ->
+                                targetZoom = (targetZoom * gestureZoom).coerceIn(0.6f, 4.5f)
+                                targetPanX += gesturePan.x
+                                targetPanY += gesturePan.y
+                            }
                         }
                     }
             ) {
                 ArchitecturalPaperCanvas(
                     rooms = roomsToShow,
                     highlightedRoomId = state.selectedRoom?.id,
-                    highlightedWallIndex = if (!state.showWholeHouseIn2D) selectedWallIdx else -1,
+                    highlightedWallIndex = if (!state.showWholeHouseIn2D && !editCornersMode) selectedWallIdx else -1,
+                    editCornersMode = editCornersMode && !state.showWholeHouseIn2D,
+                    selectedCornerIndex = selectedCornerIdx,
+                    draggingCornerIndex = draggingCornerIdx,
+                    frozenBounds = frozenDragBounds,
                     unitSystem = state.unitSystem,
                     zoom = smoothZoom * (0.90f + revealScale * 0.10f),
                     pan = Offset(smoothPanX, smoothPanY),
@@ -271,9 +412,158 @@ fun FloorPlan2DScreen(
             }
         }
 
-        // Wall Precision Calibration Card
+        // Bottom Card: Interactive Corner Editor OR Wall Precision Calibration
         val activeRoom = state.selectedRoom
-        if (activeRoom != null && activeRoom.corners.size >= 3) {
+        if (activeRoom != null && activeRoom.corners.size >= 3 && editCornersMode) {
+            val metrics = remember(activeRoom) { RoomGeometryEngine.computeRoomMetrics(activeRoom) }
+            val safeCornerIdx = selectedCornerIdx.coerceIn(0, activeRoom.corners.lastIndex)
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .shadow(6.dp, RoundedCornerShape(22.dp), ambientColor = palette.shadowTint, spotColor = palette.shadowTint),
+                shape = RoundedCornerShape(22.dp),
+                color = palette.surfacePure,
+                border = BorderStroke(1.dp, palette.spatialBlue.copy(alpha = 0.45f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "Trascina gli angoli · ${RoomGeometryEngine.formatArea(metrics.floorAreaSqm, state.unitSystem)}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.inkPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Sposta un vertice col dito o squadra la stanza a 90°",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.inkSecondary
+                            )
+                        }
+                        Surface(
+                            modifier = Modifier.springBounce(onClick = { snapCornersOnDrag = !snapCornersOnDrag }),
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (snapCornersOnDrag) palette.surfaceTinted else palette.canvasBg,
+                            border = BorderStroke(0.8.dp, if (snapCornersOnDrag) palette.spatialBlue else palette.hairline)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Outlined.GridOn,
+                                    contentDescription = null,
+                                    tint = if (snapCornersOnDrag) palette.spatialBlue else palette.inkSecondary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Snap 90°",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (snapCornersOnDrag) palette.spatialBlue else palette.inkSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        activeRoom.corners.indices.forEach { idx ->
+                            val isSel = idx == safeCornerIdx
+                            Surface(
+                                modifier = Modifier.springBounce(onClick = { selectedCornerIdx = idx }),
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isSel) palette.spatialBlue else palette.canvasBg
+                            ) {
+                                Text(
+                                    text = "A${idx + 1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSel) palette.onPrimaryAccent else palette.inkSecondary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            modifier = Modifier.weight(1f).springBounce(onClick = { onSquareUpRoom(activeRoom.id) }),
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.surfaceTinted
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Outlined.AutoFixHigh, contentDescription = null, tint = palette.spatialBlue, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Squadra 90°", style = MaterialTheme.typography.labelSmall, color = palette.spatialBlue, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.weight(1f).springBounce(onClick = { onInsertCornerOnWall(activeRoom.id, safeCornerIdx) }),
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.canvasBg
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Outlined.Add, contentDescription = null, tint = palette.inkPrimary, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("+ Angolo", style = MaterialTheme.typography.labelSmall, color = palette.inkPrimary, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .then(
+                                    if (activeRoom.corners.size > 3) {
+                                        Modifier.springBounce(onClick = {
+                                            onRemoveRoomCorner(activeRoom.id, safeCornerIdx)
+                                            selectedCornerIdx = (safeCornerIdx - 1).coerceAtLeast(0)
+                                        })
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (activeRoom.corners.size > 3) Color(0xFFEF4444).copy(alpha = 0.14f) else palette.canvasBg
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Elimina angolo",
+                                    tint = if (activeRoom.corners.size > 3) Color(0xFFEF4444) else palette.inkSecondary.copy(alpha = 0.4f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (activeRoom != null && activeRoom.corners.size >= 3) {
             val metrics = remember(activeRoom) { RoomGeometryEngine.computeRoomMetrics(activeRoom) }
             val safeWallIdx = selectedWallIdx.coerceIn(0, metrics.wallLengths.lastIndex.coerceAtLeast(0))
             val currentLen = metrics.wallLengths.getOrElse(safeWallIdx) { 3.0f }
@@ -439,6 +729,10 @@ private fun ArchitecturalPaperCanvas(
     rooms: List<RoomModel>,
     highlightedRoomId: String?,
     highlightedWallIndex: Int,
+    editCornersMode: Boolean,
+    selectedCornerIndex: Int,
+    draggingCornerIndex: Int,
+    frozenBounds: Bounds2D?,
     unitSystem: UnitSystem,
     zoom: Float,
     pan: Offset,
@@ -498,7 +792,7 @@ private fun ArchitecturalPaperCanvas(
 
     Canvas(modifier = modifier) {
         if (rooms.isEmpty()) return@Canvas
-        val bounds = RoomGeometryEngine.computeHouseBounds(rooms)
+        val bounds = frozenBounds ?: RoomGeometryEngine.computeHouseBounds(rooms)
         val marginPx = 76f
         val baseScale = minOf(
             (size.width - marginPx * 2) / bounds.width,
@@ -623,11 +917,39 @@ private fun ArchitecturalPaperCanvas(
                 }
             }
 
-            // Corner Vertex Dots
-            for (pt in wc) {
-                val p = worldToPx(pt)
-                drawCircle(color = palette.blueprintPaper, radius = 5.5f, center = p)
-                drawCircle(color = palette.blueprintWall, radius = 3.2f, center = p)
+            // Corner Vertex Dots (enlarged interactive drag handles in editCornersMode!)
+            if (editCornersMode && isHighlighted) {
+                val dragIdx = draggingCornerIndex.takeIf { it in wc.indices }
+                if (dragIdx != null) {
+                    val prevPt = worldToPx(wc[(dragIdx - 1 + wc.size) % wc.size])
+                    val nextPt = worldToPx(wc[(dragIdx + 1) % wc.size])
+                    val guideColor = Color(0xFF22C55E).copy(alpha = 0.55f)
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+                    // 90° alignment crosshairs from both adjacent corners
+                    drawLine(guideColor, Offset(prevPt.x, 0f), Offset(prevPt.x, size.height), strokeWidth = 2f, pathEffect = dash)
+                    drawLine(guideColor, Offset(0f, prevPt.y), Offset(size.width, prevPt.y), strokeWidth = 2f, pathEffect = dash)
+                    drawLine(guideColor, Offset(nextPt.x, 0f), Offset(nextPt.x, size.height), strokeWidth = 2f, pathEffect = dash)
+                    drawLine(guideColor, Offset(0f, nextPt.y), Offset(size.width, nextPt.y), strokeWidth = 2f, pathEffect = dash)
+                }
+                wc.forEachIndexed { idx, pt ->
+                    val p = worldToPx(pt)
+                    val isDragging = idx == draggingCornerIndex
+                    val isSelected = idx == selectedCornerIndex
+                    val handleColor = when {
+                        isDragging -> Color(0xFF22C55E)
+                        isSelected -> palette.spatialBlue
+                        else -> palette.blueprintWall
+                    }
+                    drawCircle(color = handleColor.copy(alpha = if (isDragging) 0.30f else 0.18f), radius = if (isDragging) 30f else 22f, center = p)
+                    drawCircle(color = handleColor, radius = if (isDragging) 15f else 12f, center = p)
+                    drawCircle(color = palette.blueprintPaper, radius = 5.5f, center = p)
+                }
+            } else {
+                for (pt in wc) {
+                    val p = worldToPx(pt)
+                    drawCircle(color = palette.blueprintPaper, radius = 5.5f, center = p)
+                    drawCircle(color = palette.blueprintWall, radius = 3.2f, center = p)
+                }
             }
         }
 

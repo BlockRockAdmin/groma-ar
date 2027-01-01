@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -304,6 +305,7 @@ private fun LiveArCoreScannerContent(
     val hasFloorLock = live.isTracking && hit != null
     var pendingAutoApply by remember { mutableStateOf<PendingAutoApply?>(null) }
     var pendingProjectedConfirmDistance by remember { mutableStateOf<Float?>(null) }
+    var pendingObstacleForceDistance by remember { mutableStateOf<Float?>(null) }
     var showOptionsSheet by remember { mutableStateOf(false) }
 
     fun triggerPlaceCornerWithGuard() {
@@ -392,6 +394,25 @@ private fun LiveArCoreScannerContent(
                 drawCircle(color = Color(0xFFE8FF2A).copy(alpha = 0.24f), radius = 22f, center = Offset(cx, cy))
                 drawPath(diamond, color = Color(0xFFE8FF2A))
                 drawPath(diamond, color = Color(0xFF07080B), style = Stroke(width = 2.5f))
+            }
+
+            // 3D 90-degree visual laser guide rails on the floor (relative to 1st wall)
+            if (live.projectedGuide90Rays.isNotEmpty()) {
+                val guideColor = if (scan.snap90Enabled) {
+                    Color(0xFF22C55E).copy(alpha = 0.72f)
+                } else {
+                    Color(0xFF22C55E).copy(alpha = 0.36f)
+                }
+                for (ray in live.projectedGuide90Rays) {
+                    drawLine(
+                        color = guideColor,
+                        start = Offset(ray.startX, ray.startY),
+                        end = Offset(ray.endX, ray.endY),
+                        strokeWidth = if (scan.snap90Enabled) 3.4f else 2.2f,
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 12f))
+                    )
+                }
             }
 
             for (seg in live.projectedPinnedSegments) {
@@ -496,18 +517,53 @@ private fun LiveArCoreScannerContent(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    modifier = Modifier.springBounce(onClick = { showOptionsSheet = true }),
-                    shape = CircleShape,
-                    color = SpatialColors.GlassDark,
-                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.2f))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        Icons.Outlined.Tune,
-                        contentDescription = "Opzioni rilievo",
-                        tint = Color.White,
-                        modifier = Modifier.padding(10.dp).size(20.dp)
-                    )
+                    // Quick 1-tap 90° Guide toggle right on the camera HUD
+                    Surface(
+                        modifier = Modifier.springBounce(onClick = onToggleSnap90),
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (scan.snap90Enabled) Color(0xE622C55E) else SpatialColors.GlassDark,
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (scan.snap90Enabled) Color.White.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.2f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Outlined.GridOn,
+                                contentDescription = "Guida 90°",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "90°",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier.springBounce(onClick = { showOptionsSheet = true }),
+                        shape = CircleShape,
+                        color = SpatialColors.GlassDark,
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.2f))
+                    ) {
+                        Icon(
+                            Icons.Outlined.Tune,
+                            contentDescription = "Opzioni rilievo",
+                            tint = Color.White,
+                            modifier = Modifier.padding(10.dp).size(20.dp)
+                        )
+                    }
                 }
 
                 if (scan.corners.isNotEmpty() || live.autoDetectedCorners.isNotEmpty()) {
@@ -516,15 +572,53 @@ private fun LiveArCoreScannerContent(
             }
         }
 
-        // 5. Guided 1-Button Bottom Action Bar (leaves ~85% of the live camera unobstructed!)
+        // 5. Guided 1-Button Bottom Action Bar (leaves ~85% of the live camera unobstructed
+        //    and respects navigationBarsPadding so it NEVER overlaps FloatingGlassNavigationBar!)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .padding(start = 16.dp, end = 16.dp, bottom = 100.dp),
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 96.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Explicit Force-Behind-Obstacle pill when a washing machine / cabinet blocks the floor corner
+            val blockedCandidate = live.blockedObstacleCandidate
+            if (!scan.isClosed && scan.corners.isNotEmpty() && blockedCandidate != null && live.wallBlockedWarningIt != null) {
+                Surface(
+                    modifier = Modifier.springBounce(onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        pendingObstacleForceDistance = blockedCandidate.distanceMeters
+                    }),
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xF0D97706),
+                    shadowElevation = 6.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Outlined.GridOn,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (scan.corners.size >= 2) {
+                                "Forza angolo su guida 90° (${RoomGeometryEngine.formatLength(blockedCandidate.distanceMeters, state.unitSystem)})"
+                            } else {
+                                "Forza punto dietro ostacolo (${RoomGeometryEngine.formatLength(blockedCandidate.distanceMeters, state.unitSystem)})"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
             if (scan.hasAutoDetectedCorners) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -1040,6 +1134,41 @@ private fun LiveArCoreScannerContent(
                 }
             )
         }
+
+        pendingObstacleForceDistance?.let { distMeters ->
+            AlertDialog(
+                onDismissRequest = { pendingObstacleForceDistance = null },
+                title = { Text("Forzare l'angolo dietro l'ostacolo?") },
+                text = {
+                    Text(
+                        text = if (scan.corners.size >= 2) {
+                            "Il punto stimato (${RoomGeometryEngine.formatLength(distMeters, state.unitSystem)}) verrà allineato automaticamente alla guida 90° rispetto alla 1ª parete, anche dietro lavatrice o mobili. Potrai comunque rifinirlo trascinando gli angoli in Planimetria 2D."
+                        } else {
+                            "Il punto stimato (${RoomGeometryEngine.formatLength(distMeters, state.unitSystem)}) verrà forzato alla quota del pavimento dietro l'ostacolo. Potrai comunque rifinirlo in Planimetria 2D."
+                        }
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            commandBus.requestPlaceCornerAnchor(
+                                allowUnverifiedProjection = true,
+                                allowBehindObstacle = true,
+                                snapForcedTo90Guide = true
+                            )
+                            pendingObstacleForceDistance = null
+                        }
+                    ) {
+                        Text("Forza su guida 90°")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingObstacleForceDistance = null }) {
+                        Text("Annulla")
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -1098,6 +1227,7 @@ private fun ManualDrawingContent(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvasBg)
+            .navigationBarsPadding()
             .padding(bottom = 94.dp)
     ) {
         // Header explicitly labeled "Disegno Manuale"

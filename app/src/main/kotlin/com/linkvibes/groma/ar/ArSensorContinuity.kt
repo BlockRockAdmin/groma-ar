@@ -115,7 +115,8 @@ sealed interface FloorRayProjectionResult {
     data class BlockedByWall(
         val wallDistanceMeters: Float,
         val floorDistanceMeters: Float,
-        val reasonIt: String
+        val reasonIt: String,
+        val forcedFloorCandidate: RaycastHitResult? = null
     ) : FloorRayProjectionResult
 
     data object Unavailable : FloorRayProjectionResult
@@ -167,6 +168,18 @@ object FloorRayProjector {
             return FloorRayProjectionResult.Unavailable
         }
 
+        val hitX = camX + tFloor * dx
+        val hitZ = camZ + tFloor * dz
+        if (abs(hitX) > 200f || abs(hitZ) > 200f) return FloorRayProjectionResult.Unavailable
+        val rawFloorHit = RaycastHitResult(
+            floorPoint = Point2D(hitX, hitZ),
+            floorElevationY = lockedFloorY,
+            distanceMeters = tFloor,
+            planeTypeLabel = "Forzato dietro ostacolo",
+            isProjectedContinuity = true,
+            requiresConfirmation = true
+        )
+
         // Check direct ARCore vertical hit along the center ray first
         if (nearestVerticalHitDistanceMeters != null &&
             nearestVerticalHitDistanceMeters > 0.05f &&
@@ -175,7 +188,8 @@ object FloorRayProjector {
             return FloorRayProjectionResult.BlockedByWall(
                 wallDistanceMeters = nearestVerticalHitDistanceMeters,
                 floorDistanceMeters = tFloor,
-                reasonIt = "Il mirino punta sulla parete: abbassa verso il pavimento"
+                reasonIt = "Ostacolo o parete davanti: abbassa a terra oppure forza su guida 90°",
+                forcedFloorCandidate = rawFloorHit
             )
         }
 
@@ -199,25 +213,18 @@ object FloorRayProjector {
                 return FloorRayProjectionResult.BlockedByWall(
                     wallDistanceMeters = tWall,
                     floorDistanceMeters = tFloor,
-                    reasonIt = "Il mirino punta sulla parete: abbassa verso il pavimento"
+                    reasonIt = "Ostacolo o parete davanti: abbassa a terra oppure forza su guida 90°",
+                    forcedFloorCandidate = rawFloorHit
                 )
             } else {
                 hasKnownWallBehindOrAtHit = true
             }
         }
 
-        val hitX = camX + tFloor * dx
-        val hitZ = camZ + tFloor * dz
-        if (abs(hitX) > 200f || abs(hitZ) > 200f) return FloorRayProjectionResult.Unavailable
-
         val needsConfirmation = !hasKnownWallBehindOrAtHit
         return FloorRayProjectionResult.Projected(
-            hit = RaycastHitResult(
-                floorPoint = Point2D(hitX, hitZ),
-                floorElevationY = lockedFloorY,
-                distanceMeters = tFloor,
+            hit = rawFloorHit.copy(
                 planeTypeLabel = if (needsConfirmation) "Stima pavimento (da confermare)" else "Continuità pavimento AR",
-                isProjectedContinuity = true,
                 requiresConfirmation = needsConfirmation
             ),
             requiresUserConfirmation = needsConfirmation

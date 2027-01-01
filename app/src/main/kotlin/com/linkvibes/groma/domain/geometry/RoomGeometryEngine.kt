@@ -313,6 +313,116 @@ object RoomGeometryEngine {
     }
 
     /**
+     * Moves a single corner of [room] to [newWorldPos] (in house world coordinates) for direct
+     * interactive editing in 2D Planimetria. Optionally snaps magnetically to the X/Y alignment
+     * of its two adjacent corners (within 12 cm) for crisp 90° walls, and rejects any move that
+     * would create a self-intersecting or degenerate polygon.
+     */
+    fun moveRoomCorner(
+        room: RoomModel,
+        cornerIndex: Int,
+        newWorldPos: Point2D,
+        snapToNeighbors: Boolean = true
+    ): RoomModel? {
+        val n = room.corners.size
+        if (n < 3 || cornerIndex !in room.corners.indices) return null
+        var localX = newWorldPos.x - room.offsetX
+        var localY = newWorldPos.y - room.offsetY
+
+        if (snapToNeighbors) {
+            val prev = room.corners[(cornerIndex - 1 + n) % n]
+            val next = room.corners[(cornerIndex + 1) % n]
+            val snapTol = 0.12f
+            when {
+                abs(localX - prev.x) <= snapTol -> localX = prev.x
+                abs(localX - next.x) <= snapTol -> localX = next.x
+            }
+            when {
+                abs(localY - prev.y) <= snapTol -> localY = prev.y
+                abs(localY - next.y) <= snapTol -> localY = next.y
+            }
+        }
+
+        val updated = room.corners.toMutableList()
+        updated[cornerIndex] = roundToCm(Point2D(localX, localY))
+        if (hasSelfIntersection(updated, closed = true)) return null
+        if (polygonArea(updated) < 0.20f) return null
+
+        val newLengths = wallLengths(updated, closed = true)
+        val clampedOpenings = room.openings.mapNotNull { op ->
+            val len = newLengths.getOrNull(op.wallIndex) ?: return@mapNotNull null
+            if (len < 0.45f) return@mapNotNull null
+            val w = op.widthMeters.coerceAtMost((len - 0.15f).coerceAtLeast(0.35f))
+            val off = op.offsetFromStartMeters.coerceIn(0.05f, (len - w - 0.05f).coerceAtLeast(0.05f))
+            op.copy(widthMeters = w, offsetFromStartMeters = off)
+        }
+        return room.copy(corners = updated, openings = clampedOpenings)
+    }
+
+    /**
+     * Deletes [cornerIndex] from [room] (requires > 3 corners), remapping remaining openings and
+     * verifying the resulting polygon does not self-intersect.
+     */
+    fun removeRoomCorner(room: RoomModel, cornerIndex: Int): RoomModel? {
+        val n = room.corners.size
+        if (n <= 3 || cornerIndex !in room.corners.indices) return null
+        val trimmed = room.corners.filterIndexed { idx, _ -> idx != cornerIndex }
+        if (hasSelfIntersection(trimmed, closed = true) || polygonArea(trimmed) < 0.20f) return null
+
+        val prevWall = (cornerIndex - 1 + n) % n
+        val remappedOpenings = room.openings.mapNotNull { op ->
+            when {
+                op.wallIndex == cornerIndex || op.wallIndex == prevWall -> null
+                op.wallIndex > cornerIndex -> op.copy(wallIndex = op.wallIndex - 1)
+                else -> op
+            }
+        }
+        return room.copy(corners = trimmed, openings = remappedOpenings)
+    }
+
+    /**
+     * Splits [wallIndex] at its midpoint to add a new editable corner (useful for shaping L-rooms
+     * or niches directly in 2D Planimetria).
+     */
+    fun insertCornerOnWall(room: RoomModel, wallIndex: Int): RoomModel {
+        val n = room.corners.size
+        if (n < 3 || wallIndex !in room.corners.indices) return room
+        val a = room.corners[wallIndex]
+        val b = room.corners[(wallIndex + 1) % n]
+        val mid = roundToCm(Point2D((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f))
+        val updated = room.corners.toMutableList()
+        updated.add(wallIndex + 1, mid)
+        val remappedOpenings = room.openings.map { op ->
+            if (op.wallIndex > wallIndex) op.copy(wallIndex = op.wallIndex + 1) else op
+        }
+        return room.copy(corners = updated, openings = remappedOpenings)
+    }
+
+    /**
+     * Regularizes a scanned room to crisp 90°/45° architectural angles relative to its first wall,
+     * preserving room orientation and validating against self-intersections.
+     */
+    fun squareUpRoomTo90(room: RoomModel): RoomModel {
+        if (room.corners.size < 3) return room
+        val squared = mutableListOf<Point2D>()
+        for (raw in room.corners) {
+            val snap = snapCorner(
+                candidate = raw,
+                existingCorners = squared,
+                snapEnabled = true,
+                angleToleranceDeg = 18f,
+                closeSnapMeters = 0f,
+                relativeToFirstWall = true
+            )
+            squared.add(snap.point)
+        }
+        if (hasSelfIntersection(squared, closed = true) || polygonArea(squared) < 0.20f) {
+            return room
+        }
+        return room.copy(corners = squared)
+    }
+
+    /**
      * Checks whether a polyline (when [closed] is false) or closed polygon (when [closed] is true)
      * self-intersects (including non-adjacent edge crossings, collinear overlaps, and 180-degree
      * adjacent fold-backs).

@@ -111,4 +111,49 @@ class RoomGeometryEngineTest {
         assertEquals(demo.rooms.size, decoded.first().rooms.size)
         assertEquals(demo.rooms.first().openings.size, decoded.first().rooms.first().openings.size)
     }
+
+    @Test
+    fun interactive2dCornerEditing_moveSnapSquareInsertRemoveAndBlockSelfIntersection() {
+        val room = RoomModel(
+            name = "Cucina",
+            corners = listOf(
+                Point2D(0.0f, 0.0f),
+                Point2D(2.0f, 0.05f),
+                Point2D(2.08f, 1.55f),
+                Point2D(0.06f, 1.50f)
+            )
+        )
+
+        // 1. 1-tap square up to crisp 90° relative to first wall
+        val squared = RoomGeometryEngine.squareUpRoomTo90(room)
+        RoomGeometryEngine.cornerAnglesDeg(squared.corners).forEach { deg ->
+            assertEquals(90.0f, deg, 1.0f)
+        }
+
+        // 2. Drag corner #2 near neighbor alignment -> magnetically snaps X/Y
+        val moved = RoomGeometryEngine.moveRoomCorner(
+            room = squared,
+            cornerIndex = 2,
+            newWorldPos = Point2D(2.04f, 2.00f),
+            snapToNeighbors = true
+        )
+        assertTrue(moved != null)
+        assertEquals(squared.corners[1].x, moved!!.corners[2].x, 0.02f)
+
+        // 3. Drag corner #2 to (-1, 0.5) so edge (1->2) crosses opposite wall (3->0) -> rejected (null)
+        val crossed = RoomGeometryEngine.moveRoomCorner(
+            room = squared,
+            cornerIndex = 2,
+            newWorldPos = Point2D(-1.0f, 0.5f),
+            snapToNeighbors = false
+        )
+        assertTrue("Self-intersecting corner drag must be rejected", crossed == null)
+
+        // 4. Insert corner on wall 1 -> 5 corners; then remove it -> back to 4 corners
+        val split = RoomGeometryEngine.insertCornerOnWall(squared, wallIndex = 1)
+        assertEquals(5, split.corners.size)
+        val removed = RoomGeometryEngine.removeRoomCorner(split, cornerIndex = 2)
+        assertTrue(removed != null)
+        assertEquals(4, removed!!.corners.size)
+    }
 }

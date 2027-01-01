@@ -285,6 +285,58 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun moveRoomCorner(
+        roomId: String,
+        cornerIndex: Int,
+        newWorldPos: Point2D,
+        snapToNeighbors: Boolean = true
+    ): Boolean {
+        val project = _uiState.value.activeProject ?: return false
+        val room = project.rooms.firstOrNull { it.id == roomId } ?: return false
+        val updated = RoomGeometryEngine.moveRoomCorner(room, cornerIndex, newWorldPos, snapToNeighbors)
+            ?: return false
+        viewModelScope.launch {
+            repository.updateRoomInProject(project.id, updated)
+        }
+        return true
+    }
+
+    fun removeRoomCorner(roomId: String, cornerIndex: Int) {
+        val project = _uiState.value.activeProject ?: return
+        val room = project.rooms.firstOrNull { it.id == roomId } ?: return
+        val updated = RoomGeometryEngine.removeRoomCorner(room, cornerIndex)
+        if (updated == null) {
+            _uiState.update {
+                it.copy(statusBanner = "Impossibile eliminare l'angolo (servono almeno 3 angoli senza incroci).")
+            }
+            return
+        }
+        viewModelScope.launch {
+            repository.updateRoomInProject(project.id, updated)
+            _uiState.update { it.copy(statusBanner = "Angolo ${cornerIndex + 1} rimosso") }
+        }
+    }
+
+    fun insertCornerOnWall(roomId: String, wallIndex: Int) {
+        val project = _uiState.value.activeProject ?: return
+        val room = project.rooms.firstOrNull { it.id == roomId } ?: return
+        val updated = RoomGeometryEngine.insertCornerOnWall(room, wallIndex)
+        viewModelScope.launch {
+            repository.updateRoomInProject(project.id, updated)
+            _uiState.update { it.copy(statusBanner = "Nuovo angolo aggiunto sulla parete ${wallIndex + 1}") }
+        }
+    }
+
+    fun squareUpRoomTo90(roomId: String) {
+        val project = _uiState.value.activeProject ?: return
+        val room = project.rooms.firstOrNull { it.id == roomId } ?: return
+        val updated = RoomGeometryEngine.squareUpRoomTo90(room)
+        viewModelScope.launch {
+            repository.updateRoomInProject(project.id, updated)
+            _uiState.update { it.copy(statusBanner = "Pareti squadrate a 90° rispetto alla 1ª parete") }
+        }
+    }
+
     fun addOpeningToWall(roomId: String, wallIndex: Int, type: OpeningType) {
         val project = _uiState.value.activeProject ?: return
         val room = project.rooms.firstOrNull { it.id == roomId } ?: return

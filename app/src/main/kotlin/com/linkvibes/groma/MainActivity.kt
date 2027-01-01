@@ -213,6 +213,10 @@ private fun RoomScanApp(
                     onSetWholeHouse = viewModel::setShowWholeHouseIn2D,
                     onSelectRoom = { viewModel.selectRoom(it) },
                     onUpdateWallLength = viewModel::updateWallLength,
+                    onMoveRoomCorner = viewModel::moveRoomCorner,
+                    onRemoveRoomCorner = viewModel::removeRoomCorner,
+                    onInsertCornerOnWall = viewModel::insertCornerOnWall,
+                    onSquareUpRoom = viewModel::squareUpRoomTo90,
                     onAddOpening = viewModel::addOpeningToWall,
                     onOpenExport = { viewModel.setExportSheetVisible(true) }
                 )
