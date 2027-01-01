@@ -8,6 +8,7 @@ import com.linkvibes.groma.ar.ArCoreSupportStatus
 import com.linkvibes.groma.ar.ArHardwareProbe
 import com.linkvibes.groma.ar.ArScanSessionGuard
 import com.linkvibes.groma.ar.DeviceArCapabilities
+import com.linkvibes.groma.ar.GuideMode
 import com.linkvibes.groma.ar.rebuildCornersFromAnchors
 import com.linkvibes.groma.data.ExportFormat
 import com.linkvibes.groma.data.ExportManager
@@ -54,6 +55,7 @@ data class ActiveScanState(
     val openings: List<Opening> = emptyList(),
     val isClosed: Boolean = false,
     val snap90Enabled: Boolean = false,
+    val guideMode: GuideMode = GuideMode.ORTHO_90,
     val mode: ScannerMode = ScannerMode.MANUAL,
     val arSessionId: Long? = null,
     val arFloorElevationY: Float = 0f,
@@ -81,7 +83,8 @@ data class RoomScanUiState(
     val scan: ActiveScanState = ActiveScanState(),
     val showExportSheet: Boolean = false,
     val lastExportResult: ExportResult? = null,
-    val statusBanner: String? = null
+    val statusBanner: String? = null,
+    val roomEditHistory: Map<String, List<RoomModel>> = emptyMap()
 ) {
     val activeProject: HouseProject?
         get() = projects.firstOrNull { it.id == activeProjectId } ?: projects.firstOrNull()
@@ -89,6 +92,9 @@ data class RoomScanUiState(
     val selectedRoom: RoomModel?
         get() = activeProject?.rooms?.firstOrNull { it.id == selectedRoomId }
             ?: activeProject?.rooms?.firstOrNull()
+
+    fun canUndoRoomEdit(roomId: String?): Boolean =
+        roomId != null && !roomEditHistory[roomId].isNullOrEmpty()
 }
 
 class RoomScanViewModel(application: Application) : AndroidViewModel(application) {
@@ -273,10 +279,43 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(showWholeHouseIn2D = wholeHouse) }
     }
 
+    fun pushRoomEditSnapshot(roomId: String) {
+        val room = _uiState.value.activeProject?.rooms?.firstOrNull { it.id == roomId } ?: return
+        _uiState.update { state ->
+            val prev = state.roomEditHistory[roomId].orEmpty()
+            if (prev.lastOrNull() == room) return@update state
+            val next = (prev + room).takeLast(25)
+            state.copy(roomEditHistory = state.roomEditHistory + (roomId to next))
+        }
+    }
+
+    fun undoLastRoomEdit(roomId: String) {
+        val state = _uiState.value
+        val projectId = state.activeProject?.id ?: return
+        val stack = state.roomEditHistory[roomId].orEmpty()
+        if (stack.isEmpty()) return
+        val previousRoom = stack.last()
+        val remaining = stack.dropLast(1)
+        viewModelScope.launch {
+            repository.updateRoomInProject(projectId, previousRoom)
+            _uiState.update { s ->
+                s.copy(
+                    roomEditHistory = s.roomEditHistory + (roomId to remaining),
+                    statusBanner = "Ultima modifica annullata"
+                )
+            }
+        }
+    }
+
     fun updateWallLength(roomId: String, wallIndex: Int, newLengthMeters: Float) {
         val project = _uiState.value.activeProject ?: return
         val room = project.rooms.firstOrNull { it.id == roomId } ?: return
         val updated = RoomGeometryEngine.updateWallLength(room, wallIndex, newLengthMeters)
+        if (updated == room) {
+            _uiState.update { it.copy(statusBanner = "Impossibile ridimensionare: il perimetro si incrocerebbe.") }
+            return
+        }
+        pushRoomEditSnapshot(roomId)
         viewModelScope.launch {
             repository.updateRoomInProject(project.id, updated)
             _uiState.update {
@@ -295,10 +334,38 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         val room = project.rooms.firstOrNull { it.id == roomId } ?: return false
         val updated = RoomGeometryEngine.moveRoomCorner(room, cornerIndex, newWorldPos, snapToNeighbors)
             ?: return false
-        viewModelScope.launch {
-            repository.updateRoomInProject(project.id, updated)
-        }
+        applyRoomUpdateOptimistically(project.id, updated)
         return true
+    }
+
+    fun moveRoomWallParallel(
+        roomId: String,
+        wallIndex: Int,
+        deltaWorld: Point2D
+    ): Boolean {
+        val project = _uiState.value.activeProject ?: return false
+        val room = project.rooms.firstOrNull { it.id == roomId } ?: return false
+        val updated = RoomGeometryEngine.moveWallParallel(room, wallIndex, deltaWorld)
+            ?: return false
+        applyRoomUpdateOptimistically(project.id, updated)
+        return true
+    }
+
+    private fun applyRoomUpdateOptimistically(projectId: String, updatedRoom: RoomModel) {
+        _uiState.update { state ->
+            state.copy(
+                projects = state.projects.map { proj ->
+                    if (proj.id == projectId) {
+                        proj.copy(rooms = proj.rooms.map { if (it.id == updatedRoom.id) updatedRoom else it })
+                    } else {
+                        proj
+                    }
+                }
+            )
+        }
+        viewModelScope.launch {
+            repository.updateRoomInProject(projectId, updatedRoom)
+        }
     }
 
     fun removeRoomCorner(roomId: String, cornerIndex: Int) {
@@ -311,6 +378,7 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             }
             return
         }
+        pushRoomEditSnapshot(roomId)
         viewModelScope.launch {
             repository.updateRoomInProject(project.id, updated)
             _uiState.update { it.copy(statusBanner = "Angolo ${cornerIndex + 1} rimosso") }
@@ -320,6 +388,7 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
     fun insertCornerOnWall(roomId: String, wallIndex: Int) {
         val project = _uiState.value.activeProject ?: return
         val room = project.rooms.firstOrNull { it.id == roomId } ?: return
+        pushRoomEditSnapshot(roomId)
         val updated = RoomGeometryEngine.insertCornerOnWall(room, wallIndex)
         viewModelScope.launch {
             repository.updateRoomInProject(project.id, updated)
@@ -331,9 +400,14 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         val project = _uiState.value.activeProject ?: return
         val room = project.rooms.firstOrNull { it.id == roomId } ?: return
         val updated = RoomGeometryEngine.squareUpRoomTo90(room)
+        if (updated == room) {
+            _uiState.update { it.copy(statusBanner = "Angoli già raddrizzati o non squadrabili senza incroci.") }
+            return
+        }
+        pushRoomEditSnapshot(roomId)
         viewModelScope.launch {
             repository.updateRoomInProject(project.id, updated)
-            _uiState.update { it.copy(statusBanner = "Pareti squadrate a 90° rispetto alla 1ª parete") }
+            _uiState.update { it.copy(statusBanner = "Pareti raddrizzate a 90° rispetto alla 1ª parete") }
         }
     }
 
@@ -513,6 +587,19 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun selectGuideMode(mode: GuideMode) {
+        _uiState.update { state ->
+            state.copy(
+                scan = state.scan.copy(guideMode = mode),
+                statusBanner = when (mode) {
+                    GuideMode.ORTHO_90 -> "Guida 90° attiva (riferita alla 1ª parete)"
+                    GuideMode.STRAIGHT -> "Guida Dritto attiva (prolunga parete)"
+                    GuideMode.FREE -> "Modalità Libera attiva"
+                }
+            )
+        }
+    }
+
     fun toggleSnap90() {
         _uiState.update { state ->
             val s = state.scan
@@ -586,6 +673,86 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             )
         }
         return keptAnchor
+    }
+
+    fun onExactCornerAnchored(
+        rawPoint: Point2D,
+        floorElevationY: Float,
+        closeAfter: Boolean
+    ) {
+        _uiState.update { state ->
+            val s = state.scan
+            if (s.mode != ScannerMode.ARCORE || s.isClosed) return@update state
+            val nextRaw = s.rawAnchorCorners + rawPoint
+            val nextCorners = rebuildCornersFromAnchors(nextRaw, s.snap90Enabled)
+            if (closeAfter && nextCorners.size >= 3) {
+                if (RoomGeometryEngine.hasSelfIntersection(nextCorners, closed = true)) {
+                    return@update state.copy(
+                        statusBanner = "Perimetro incrociato: impossibile chiudere a 90°."
+                    )
+                }
+                return@update state.copy(
+                    scan = s.copy(
+                        corners = nextCorners,
+                        rawAnchorCorners = nextRaw,
+                        arFloorElevationY = floorElevationY,
+                        arCornerCount = nextRaw.size,
+                        isClosed = true
+                    ),
+                    statusBanner = "Stanza chiusa automaticamente a 90° (${nextCorners.size} angoli)."
+                )
+            }
+            state.copy(
+                scan = s.copy(
+                    corners = nextCorners,
+                    rawAnchorCorners = nextRaw,
+                    arFloorElevationY = floorElevationY,
+                    arCornerCount = nextRaw.size
+                )
+            )
+        }
+    }
+
+    fun onTruncatedAfterCorner(keepUpToIndex: Int) {
+        _uiState.update { state ->
+            val s = state.scan
+            if (keepUpToIndex !in s.rawAnchorCorners.indices) return@update state
+            val trimmedRaw = s.rawAnchorCorners.take(keepUpToIndex + 1)
+            val trimmedCorners = rebuildCornersFromAnchors(trimmedRaw, s.snap90Enabled)
+            val trimmedOpenings = s.openings.filter { it.wallIndex < (trimmedCorners.size - 1).coerceAtLeast(0) }
+            state.copy(
+                scan = s.copy(
+                    corners = trimmedCorners,
+                    rawAnchorCorners = trimmedRaw,
+                    openings = trimmedOpenings,
+                    isClosed = false,
+                    arCornerCount = trimmedRaw.size
+                ),
+                statusBanner = "Ripartito dall'angolo ${keepUpToIndex + 1}"
+            )
+        }
+    }
+
+    fun onAllAnchorsRealigned(
+        shiftedRawCorners: List<Point2D>,
+        floorElevationY: Float,
+        shiftMeters: Float
+    ) {
+        _uiState.update { state ->
+            val s = state.scan
+            if (s.mode != ScannerMode.ARCORE || shiftedRawCorners.isEmpty()) return@update state
+            val rebuilt = rebuildCornersFromAnchors(shiftedRawCorners, s.snap90Enabled)
+            val cm = (shiftMeters * 100f).toInt()
+            state.copy(
+                scan = s.copy(
+                    corners = rebuilt,
+                    rawAnchorCorners = shiftedRawCorners,
+                    arFloorElevationY = floorElevationY,
+                    arCornerCount = shiftedRawCorners.size
+                ),
+                statusBanner = "Ancoraggi riallineati (scarto corretto: $cm cm)"
+            )
+        }
     }
 
     fun onAutoCornersApplied(

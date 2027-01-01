@@ -4,6 +4,8 @@ import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.Point2D
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /**
  * Result of validating a candidate horizontal ARCore hit against the room's floor elevation.
@@ -249,21 +251,27 @@ fun mergeManualAndAutoCorners(
                 candidates.add(CandidateSlots(substituted, shouldClose = false))
             }
 
-            // 2b. Collect unmatched auto corners in dirAuto's order and test tail (in coda) & head (in testa)
-            val unmatchedAutoSlots = mutableListOf<MergedCornerSlot.NewAuto>()
-            for (idx in dirAuto.indices) {
-                if (idx in autoToManual) continue
-                val pt = dirAuto[idx]
-                val dupInAdded = unmatchedAutoSlots.any {
-                    RoomGeometryEngine.distance(it.point, pt) <= matchToleranceMeters
+            // 2b. Collect unmatched auto corners in dirAuto's order ONLY when they form a
+            //     contiguous segment (so manual corners in the middle of dirAuto do not create a
+            //     broken jump across unmatched prefix+suffix). Test tail (in coda) & head (in testa).
+            val unmatchedIndices = dirAuto.indices.filter { it !in autoToManual }
+            val isContiguous = unmatchedIndices.isNotEmpty() &&
+                (unmatchedIndices.last() - unmatchedIndices.first() + 1 == unmatchedIndices.size)
+            if (isContiguous) {
+                val unmatchedAutoSlots = mutableListOf<MergedCornerSlot.NewAuto>()
+                for (idx in unmatchedIndices) {
+                    val pt = dirAuto[idx]
+                    val dupInAdded = unmatchedAutoSlots.any {
+                        RoomGeometryEngine.distance(it.point, pt) <= matchToleranceMeters
+                    }
+                    if (!dupInAdded) {
+                        unmatchedAutoSlots.add(MergedCornerSlot.NewAuto(pt))
+                    }
                 }
-                if (!dupInAdded) {
-                    unmatchedAutoSlots.add(MergedCornerSlot.NewAuto(pt))
+                if (unmatchedAutoSlots.isNotEmpty()) {
+                    candidates.add(CandidateSlots(manualSlots + unmatchedAutoSlots, shouldClose = false))
+                    candidates.add(CandidateSlots(unmatchedAutoSlots + manualSlots, shouldClose = false))
                 }
-            }
-            if (unmatchedAutoSlots.isNotEmpty()) {
-                candidates.add(CandidateSlots(manualSlots + unmatchedAutoSlots, shouldClose = false))
-                candidates.add(CandidateSlots(unmatchedAutoSlots + manualSlots, shouldClose = false))
             }
         }
     }
@@ -286,12 +294,12 @@ fun mergeManualAndAutoCorners(
         if (pts.size >= 3 && RoomGeometryEngine.hasSelfIntersection(pts, closed = true)) continue
         if (cand.shouldClose && RoomGeometryEngine.polygonArea(pts) < 0.25f) continue
 
-        // Remap all existing manual openings; reject if any manual wall was broken/split
+        // Remap all existing manual openings; for open chains only map onto actual open walls
         val remap = remapOpeningsForMergedSlots(
             openings = manualOpenings,
             manualCorners = manualCorners,
             slots = slots,
-            isClosed = cand.shouldClose || pts.size >= 3
+            isClosed = cand.shouldClose
         ) ?: continue
 
         val closedPerimeter = RoomGeometryEngine.wallLengths(pts, closed = true).sum()
@@ -466,4 +474,265 @@ private fun remapOpeningsForMergedSlots(
         }
     }
     return RemapResult(remapped, reversedCount)
+}
+
+/**
+ * Active ARCore corner-placement guide mode (default: ORTHO_90 referenced strictly to the 1st wall).
+ */
+enum class GuideMode(val labelIt: String) {
+    ORTHO_90("90°"),
+    STRAIGHT("Dritto"),
+    FREE("Libero")
+}
+
+data class GuideLine2D(
+    val origin: Point2D,
+    val dirX: Float,
+    val dirZ: Float
+)
+
+sealed interface GuideRayResult {
+    data class Hit(
+        val cornerPoint: Point2D,
+        val signedLengthMeters: Float,
+        val cameraDistanceMeters: Float,
+        val guide: GuideLine2D
+    ) : GuideRayResult
+
+    data class TooParallel(val reasonIt: String) : GuideRayResult
+    data class BehindCamera(val reasonIt: String) : GuideRayResult
+    data object Unavailable : GuideRayResult
+}
+
+sealed interface CloseAt90Result {
+    data class AddCornerAndClose(val missingCorner: Point2D) : CloseAt90Result
+    data object DirectClose : CloseAt90Result
+    data object Unavailable : CloseAt90Result
+}
+
+/**
+ * Pure 2D planar (x, z) guide solver for ARCore scanning behind furniture/obstacles.
+ *
+ * From the 3rd corner onward (`corners.size >= 2`), places corners strictly along the guide line
+ * perpendicular (`90°`) or parallel (`Dritto`) to the previous wall (referenced to the 1st wall's
+ * orthonormal frame) using ONLY horizontal camera aim intersection — no visible floor required!
+ */
+object Guide90Solver {
+    // sin(20°) = 0.34202014: reject near-parallel aim rays where small angle noise explodes distance
+    private val MIN_CROSS_SIN = sin(Math.toRadians(20.0)).toFloat()
+    private const val MIN_CAMERA_DIST_METERS = 0.15f
+    private const val MAX_CAMERA_DIST_METERS = 20.0f
+    private const val MIN_WALL_STEP_METERS = 0.15f
+    private const val MAX_WALL_STEP_METERS = 15.0f
+
+    /**
+     * Computes the active guide line passing through `corners.last()` for [guideMode], anchored to
+     * the 1st wall's orthonormal basis (`corners[0] -> corners[1]`).
+     */
+    fun computeGuideLine(corners: List<Point2D>, guideMode: GuideMode): GuideLine2D? {
+        if (guideMode == GuideMode.FREE || corners.size < 2) return null
+        val c0 = corners[0]
+        val c1 = corners[1]
+        val fDx = c1.x - c0.x
+        val fDz = c1.y - c0.y
+        val fLen = hypot(fDx, fDz)
+        if (fLen < 0.05f) return null
+        val u0x = fDx / fLen
+        val u0z = fDz / fLen
+        val v0x = -u0z
+        val v0z = u0x
+
+        val prev = corners[corners.size - 2]
+        val last = corners.last()
+        val pDx = last.x - prev.x
+        val pDz = last.y - prev.y
+        val pLen = hypot(pDx, pDz)
+        if (pLen < 0.05f) return null
+        val pUx = pDx / pLen
+        val pUz = pDz / pLen
+
+        // Snap previous wall axis onto the 1st wall's orthonormal frame when within 25° so
+        // cumulative drift never tilts subsequent 90° walls in L/U rooms.
+        val alongU0 = abs(pUx * u0x + pUz * u0z)
+        val alongV0 = abs(pUx * v0x + pUz * v0z)
+        val prevAxisX: Float
+        val prevAxisZ: Float
+        when {
+            alongU0 >= 0.90f -> {
+                val sign = if (pUx * u0x + pUz * u0z >= 0f) 1f else -1f
+                prevAxisX = u0x * sign
+                prevAxisZ = u0z * sign
+            }
+            alongV0 >= 0.90f -> {
+                val sign = if (pUx * v0x + pUz * v0z >= 0f) 1f else -1f
+                prevAxisX = v0x * sign
+                prevAxisZ = v0z * sign
+            }
+            else -> {
+                prevAxisX = pUx
+                prevAxisZ = pUz
+            }
+        }
+
+        return when (guideMode) {
+            GuideMode.ORTHO_90 -> GuideLine2D(origin = last, dirX = -prevAxisZ, dirZ = prevAxisX)
+            GuideMode.STRAIGHT -> GuideLine2D(origin = last, dirX = prevAxisX, dirZ = prevAxisZ)
+            GuideMode.FREE -> null
+        }
+    }
+
+    /**
+     * Exact planar (x, z) ray-guide intersection (no floor needed):
+     *   c = normalized horizontal camera aim direction
+     *   u = unit guide line direction
+     *   w = ultimoAngolo - camera
+     *   k = c.x * u.z - c.z * u.x       (reject if |k| < sin(20°))
+     *   s = (w.x * u.z - w.z * u.x) / k (must be > 0, in front of camera)
+     *   t = (w.x * c.z - w.z * c.x) / k
+     *   angolo = ultimoAngolo + t * u
+     */
+    fun intersectAimWithGuide(
+        camX: Float,
+        camZ: Float,
+        aimDirX: Float,
+        aimDirZ: Float,
+        guide: GuideLine2D
+    ): GuideRayResult {
+        val cLen = hypot(aimDirX, aimDirZ)
+        if (cLen < 0.15f) return GuideRayResult.Unavailable
+        val cx = aimDirX / cLen
+        val cz = aimDirZ / cLen
+
+        val ux = guide.dirX
+        val uz = guide.dirZ
+        val wx = guide.origin.x - camX
+        val wz = guide.origin.y - camZ
+
+        val k = cx * uz - cz * ux
+        if (abs(k) < MIN_CROSS_SIN) {
+            return GuideRayResult.TooParallel("Spostati di lato: mira quasi parallela alla guida")
+        }
+
+        val s = (wx * uz - wz * ux) / k
+        if (!s.isFinite() || s <= MIN_CAMERA_DIST_METERS || s > MAX_CAMERA_DIST_METERS) {
+            return GuideRayResult.BehindCamera("Inquadra lo spigolo lungo la linea guida")
+        }
+
+        val t = (wx * cz - wz * cx) / k
+        if (!t.isFinite() || abs(t) < MIN_WALL_STEP_METERS || abs(t) > MAX_WALL_STEP_METERS) {
+            return GuideRayResult.BehindCamera("Avvicina o allontana la mira lungo la guida")
+        }
+
+        val corner = RoomGeometryEngine.roundToCm(
+            Point2D(guide.origin.x + t * ux, guide.origin.y + t * uz)
+        )
+        return GuideRayResult.Hit(
+            cornerPoint = corner,
+            signedLengthMeters = t,
+            cameraDistanceMeters = s,
+            guide = guide
+        )
+    }
+
+    /**
+     * Computes an exact corner at [lengthMeters] (entered from a tape measure) along [guide]
+     * in direction [directionSign] (+1f or -1f).
+     */
+    fun pointAtMeasuredLength(
+        guide: GuideLine2D,
+        lengthMeters: Float,
+        directionSign: Float = 1f
+    ): Point2D? {
+        if (!lengthMeters.isFinite() || lengthMeters < 0.10f || lengthMeters > 25.0f) return null
+        val sign = if (directionSign >= 0f) 1f else -1f
+        return RoomGeometryEngine.roundToCm(
+            Point2D(
+                guide.origin.x + sign * lengthMeters * guide.dirX,
+                guide.origin.y + sign * lengthMeters * guide.dirZ
+            )
+        )
+    }
+
+    /**
+     * «Chiudi a 90°»: when the last wall is perpendicular to the 1st wall (rectangles, L-shapes,
+     * U-shapes), computes the missing 90° closing corner automatically and validates against
+     * self-intersections. Also supports direct closure if the last corner already sits on c0's
+     * perpendicular axis.
+     */
+    fun computeCloseAt90(corners: List<Point2D>): CloseAt90Result {
+        if (corners.size < 3) return CloseAt90Result.Unavailable
+        val c0 = corners[0]
+        val c1 = corners[1]
+        val fDx = c1.x - c0.x
+        val fDz = c1.y - c0.y
+        val fLen = hypot(fDx, fDz)
+        if (fLen < 0.10f) return CloseAt90Result.Unavailable
+        val u0x = fDx / fLen
+        val u0z = fDz / fLen
+        val v0x = -u0z
+        val v0z = u0x
+
+        val prev = corners[corners.size - 2]
+        val last = corners.last()
+        val lDx = last.x - prev.x
+        val lDz = last.y - prev.y
+        val lLen = hypot(lDx, lDz)
+        if (lLen < 0.10f) return CloseAt90Result.Unavailable
+        val uLx = lDx / lLen
+        val uLz = lDz / lLen
+
+        val dotFirstLast = abs(u0x * uLx + u0z * uLz)
+        val relX = last.x - c0.x
+        val relZ = last.y - c0.y
+        val du = relX * u0x + relZ * u0z
+        val dv = relX * v0x + relZ * v0z
+
+        // Case A: last wall is perpendicular to first wall -> compute missing corner c0 + dv * v0
+        if (dotFirstLast <= 0.26f) { // within 90° ± 15°
+            val missing = RoomGeometryEngine.roundToCm(Point2D(c0.x + dv * v0x, c0.y + dv * v0z))
+            if (RoomGeometryEngine.distance(missing, c0) < 0.20f ||
+                RoomGeometryEngine.distance(missing, last) < 0.20f
+            ) {
+                return CloseAt90Result.Unavailable
+            }
+            val candidate = corners + missing
+            if (RoomGeometryEngine.hasSelfIntersection(candidate, closed = true) ||
+                RoomGeometryEngine.polygonArea(candidate) < 0.25f
+            ) {
+                return CloseAt90Result.Unavailable
+            }
+            return CloseAt90Result.AddCornerAndClose(missing)
+        }
+
+        // Case B: last wall is parallel to first wall and already ends on c0's perpendicular axis
+        if (dotFirstLast >= 0.96f && abs(du) <= 0.20f && abs(dv) >= 0.20f) {
+            if (!RoomGeometryEngine.hasSelfIntersection(corners, closed = true) &&
+                RoomGeometryEngine.polygonArea(corners) >= 0.25f
+            ) {
+                return CloseAt90Result.DirectClose
+            }
+        }
+
+        return CloseAt90Result.Unavailable
+    }
+}
+
+/**
+ * Realigns all existing corners by the drift delta observed when re-aiming at [cornerIndex]
+ * after a temporary tracking loss.
+ */
+fun shiftCornersForRealignment(
+    corners: List<Point2D>,
+    cornerIndex: Int,
+    realignedCornerPos: Point2D
+): Pair<List<Point2D>, Float> {
+    if (cornerIndex !in corners.indices) return corners to 0f
+    val old = corners[cornerIndex]
+    val dx = realignedCornerPos.x - old.x
+    val dy = realignedCornerPos.y - old.y
+    val shiftMeters = hypot(dx, dy)
+    val shifted = corners.map { p ->
+        RoomGeometryEngine.roundToCm(Point2D(p.x + dx, p.y + dy))
+    }
+    return shifted to shiftMeters
 }

@@ -30,7 +30,8 @@ sealed interface ArHitEvaluation {
 
 data class ProjectedCorner2D(
     val screenX: Float,
-    val screenY: Float
+    val screenY: Float,
+    val cornerIndex: Int = -1
 )
 
 data class ProjectedSegment2D(
@@ -50,6 +51,9 @@ data class ArCoreLiveFrameState(
     val blockedObstacleCandidate: RaycastHitResult? = null,
     val elevationWarningIt: String? = null,
     val wallBlockedWarningIt: String? = null,
+    val guideHit: RaycastHitResult? = null,
+    val guideSignedLengthMeters: Float? = null,
+    val guideWarningIt: String? = null,
     val motionStability: MotionStabilityState = MotionStabilityState.SMOOTH,
     val motionGuidanceIt: String? = null,
     val realDepthSamples: Int = 0,
@@ -57,6 +61,8 @@ data class ArCoreLiveFrameState(
     val projectedCorners: List<ProjectedCorner2D> = emptyList(),
     val projectedPinnedSegments: List<ProjectedSegment2D> = emptyList(),
     val projectedGuide90Rays: List<ProjectedSegment2D> = emptyList(),
+    val projectedGuideVerticalEdge: ProjectedSegment2D? = null,
+    val projectedGuideTarget: ProjectedCorner2D? = null,
     val autoDetectedCorners: List<Point2D> = emptyList(),
     val autoLoopClosed: Boolean = false,
     val projectedAutoWalls: List<ProjectedSegment2D> = emptyList(),

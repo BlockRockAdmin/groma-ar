@@ -281,7 +281,10 @@ object RoomGeometryEngine {
         )
 
     /**
-     * Adjusts the length of wall [wallIndex] cleanly by shifting endpoint (wallIndex + 1) along the wall vector.
+     * Adjusts the length of wall [wallIndex] cleanly by shifting endpoint (wallIndex + 1) along the
+     * wall vector. For any polygon with n >= 4 (rectangles, L-shapes, U-shapes), if the following
+     * wall (endIdx -> nextIdx) is perpendicular to wall [wallIndex], also shifts nextIdx by the
+     * same delta so 90° corners stay exact instead of skewing. Blocks self-intersecting results.
      */
     fun updateWallLength(room: RoomModel, wallIndex: Int, newLengthMeters: Float): RoomModel {
         if (room.corners.size < 3 || wallIndex !in room.corners.indices) return room
@@ -298,18 +301,110 @@ object RoomGeometryEngine {
         val deltaY = (dy / currentLen) * (clamped - currentLen)
         val updated = room.corners.toMutableList()
         updated[endIdx] = roundToCm(Point2D(end.x + deltaX, end.y + deltaY))
-        // If room is a clean axis-aligned 4-corner rectangle, also shift the opposite parallel corner to preserve 90 deg angles
-        if (n == 4) {
+        var shiftedNextIdx = -1
+        if (n >= 4) {
             val nextIdx = (endIdx + 1) % n
             val next = room.corners[nextIdx]
             val adjDx = next.x - end.x
             val adjDy = next.y - end.y
-            val dot = abs(dx * adjDx + dy * adjDy) / (currentLen * hypot(adjDx, adjDy).coerceAtLeast(1e-4f))
-            if (dot < 0.08f) {
-                updated[nextIdx] = roundToCm(Point2D(next.x + deltaX, next.y + deltaY))
+            val adjLen = hypot(adjDx, adjDy)
+            if (adjLen >= 1e-4f) {
+                val dot = abs(dx * adjDx + dy * adjDy) / (currentLen * adjLen)
+                if (dot < 0.10f) {
+                    updated[nextIdx] = roundToCm(Point2D(next.x + deltaX, next.y + deltaY))
+                    shiftedNextIdx = nextIdx
+                }
             }
         }
-        return room.copy(corners = updated)
+        val origSigned = signedPolygonArea(room.corners)
+        val newSigned = signedPolygonArea(updated)
+        if (origSigned != 0f && origSigned * newSigned <= 0f) return room
+        // Reject if shifting nextIdx reversed the orientation of wall (nextIdx -> nextNextIdx)
+        if (shiftedNextIdx >= 0) {
+            val nnIdx = (shiftedNextIdx + 1) % n
+            val oldEdgeX = room.corners[shiftedNextIdx].x - room.corners[nnIdx].x
+            val oldEdgeY = room.corners[shiftedNextIdx].y - room.corners[nnIdx].y
+            val newEdgeX = updated[shiftedNextIdx].x - updated[nnIdx].x
+            val newEdgeY = updated[shiftedNextIdx].y - updated[nnIdx].y
+            if (oldEdgeX * newEdgeX + oldEdgeY * newEdgeY <= 0f) return room
+        }
+        val lengths = wallLengths(updated, closed = true)
+        if (lengths.any { it < 0.20f } || hasSelfIntersection(updated, closed = true) || polygonArea(updated) < 0.20f) {
+            return room
+        }
+        val clampedOpenings = room.openings.mapNotNull { op ->
+            val wLen = lengths.getOrNull(op.wallIndex) ?: return@mapNotNull null
+            if (wLen < 0.45f) return@mapNotNull null
+            val w = op.widthMeters.coerceAtMost((wLen - 0.15f).coerceAtLeast(0.35f))
+            val off = op.offsetFromStartMeters.coerceIn(0.05f, (wLen - w - 0.05f).coerceAtLeast(0.05f))
+            op.copy(widthMeters = w, offsetFromStartMeters = off)
+        }
+        return room.copy(corners = updated, openings = clampedOpenings)
+    }
+
+    /**
+     * Translates wall [wallIndex] strictly along its normal so the wall stays parallel to its
+     * original direction (preserving 90° angles with perpendicular adjacent walls on rectangles,
+     * L-shapes, and U-shapes). Rejects moves that flip adjacent walls or polygon winding, shrink
+     * any wall below 0.30 m, or self-intersect.
+     */
+    fun moveWallParallel(
+        room: RoomModel,
+        wallIndex: Int,
+        deltaWorld: Point2D
+    ): RoomModel? {
+        val n = room.corners.size
+        if (n < 3 || wallIndex !in room.corners.indices) return null
+        val i0 = wallIndex
+        val i1 = (wallIndex + 1) % n
+        val a = room.corners[i0]
+        val b = room.corners[i1]
+        val wx = b.x - a.x
+        val wy = b.y - a.y
+        val len = hypot(wx, wy)
+        if (len < 1e-4f) return null
+        val nx = -wy / len
+        val ny = wx / len
+        val shift = deltaWorld.x * nx + deltaWorld.y * ny
+        val dx = nx * shift
+        val dy = ny * shift
+
+        val updated = room.corners.toMutableList()
+        updated[i0] = roundToCm(Point2D(a.x + dx, a.y + dy))
+        updated[i1] = roundToCm(Point2D(b.x + dx, b.y + dy))
+
+        // Prevent pushing a wall completely past an opposite wall (which would invert winding
+        // or reverse the direction of adjacent walls without crossing edges)
+        val origSigned = signedPolygonArea(room.corners)
+        val newSigned = signedPolygonArea(updated)
+        if (origSigned != 0f && origSigned * newSigned <= 0f) return null
+
+        val prevIdx = (i0 - 1 + n) % n
+        val nextIdx = (i1 + 1) % n
+        val oldPrevX = a.x - room.corners[prevIdx].x
+        val oldPrevY = a.y - room.corners[prevIdx].y
+        val newPrevX = updated[i0].x - updated[prevIdx].x
+        val newPrevY = updated[i0].y - updated[prevIdx].y
+        if (oldPrevX * newPrevX + oldPrevY * newPrevY <= 0f) return null
+
+        val oldNextX = b.x - room.corners[nextIdx].x
+        val oldNextY = b.y - room.corners[nextIdx].y
+        val newNextX = updated[i1].x - updated[nextIdx].x
+        val newNextY = updated[i1].y - updated[nextIdx].y
+        if (oldNextX * newNextX + oldNextY * newNextY <= 0f) return null
+
+        val lengths = wallLengths(updated, closed = true)
+        if (lengths.any { it < 0.30f }) return null
+        if (hasSelfIntersection(updated, closed = true) || polygonArea(updated) < 0.20f) return null
+
+        val clampedOpenings = room.openings.mapNotNull { op ->
+            val wLen = lengths.getOrNull(op.wallIndex) ?: return@mapNotNull null
+            if (wLen < 0.45f) return@mapNotNull null
+            val w = op.widthMeters.coerceAtMost((wLen - 0.15f).coerceAtLeast(0.35f))
+            val off = op.offsetFromStartMeters.coerceIn(0.05f, (wLen - w - 0.05f).coerceAtLeast(0.05f))
+            op.copy(widthMeters = w, offsetFromStartMeters = off)
+        }
+        return room.copy(corners = updated, openings = clampedOpenings)
     }
 
     /**
@@ -415,6 +510,36 @@ object RoomGeometryEngine {
                 relativeToFirstWall = true
             )
             squared.add(snap.point)
+        }
+        // Also close the final corner at exact 90° with the first wall when within tolerance
+        if (squared.size >= 4) {
+            val c0 = squared[0]
+            val c1 = squared[1]
+            val prev = squared[squared.size - 2]
+            val last = squared.last()
+            val fDx = c1.x - c0.x
+            val fDy = c1.y - c0.y
+            val fLen = hypot(fDx, fDy)
+            val pDx = last.x - prev.x
+            val pDy = last.y - prev.y
+            val pLen = hypot(pDx, pDy)
+            if (fLen >= 0.10f && pLen >= 0.10f) {
+                val uPrevX = pDx / pLen
+                val uPrevY = pDy / pLen
+                val uFirstX = fDx / fLen
+                val uFirstY = fDy / fLen
+                // When last edge is parallel to first wall, project c0 onto last edge so closing edge is 90°
+                if (abs(uPrevX * uFirstX + uPrevY * uFirstY) >= 0.95f) {
+                    val t = (c0.x - prev.x) * uPrevX + (c0.y - prev.y) * uPrevY
+                    val exactLast = roundToCm(Point2D(prev.x + t * uPrevX, prev.y + t * uPrevY))
+                    if (distance(exactLast, last) <= 0.40f &&
+                        distance(exactLast, prev) >= 0.25f &&
+                        distance(exactLast, c0) >= 0.25f
+                    ) {
+                        squared[squared.lastIndex] = exactLast
+                    }
+                }
+            }
         }
         if (hasSelfIntersection(squared, closed = true) || polygonArea(squared) < 0.20f) {
             return room

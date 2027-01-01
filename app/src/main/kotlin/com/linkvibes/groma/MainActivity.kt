@@ -101,7 +101,9 @@ private fun RoomScanApp(
     val palette = SpatialColors.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val isLiveArView = state.selectedTab == AppTab.SCANNER && state.scan.mode == ScannerMode.ARCORE
+    val isLiveArView = state.selectedTab == AppTab.SCANNER &&
+        state.scan.mode == ScannerMode.ARCORE &&
+        state.capabilities.arCoreStatus == ArCoreSupportStatus.READY
     val useDarkSystemBars = isLiveArView || state.isDarkTheme
 
     // Re-check ARCore availability when returning from background (e.g. after installing
@@ -194,6 +196,9 @@ private fun RoomScanApp(
                     onArSessionClosed = viewModel::onArSessionClosed,
                     onArCoreFrameUpdate = viewModel::onArCoreFrameUpdate,
                     onAnchorCornerAdded = viewModel::onAnchorCornerAdded,
+                    onExactCornerAnchored = viewModel::onExactCornerAnchored,
+                    onTruncatedAfterCorner = viewModel::onTruncatedAfterCorner,
+                    onAllAnchorsRealigned = viewModel::onAllAnchorsRealigned,
                     onAutoCornersApplied = viewModel::onAutoCornersApplied,
                     onAutoCornersMerged = viewModel::onAutoCornersMerged,
                     onAnchorPlaceRejected = viewModel::onAnchorPlaceRejected,
@@ -203,9 +208,11 @@ private fun RoomScanApp(
                     onUndo = viewModel::undoLastCorner,
                     onReset = viewModel::resetScan,
                     onToggleSnap90 = viewModel::toggleSnap90,
+                    onSelectGuideMode = viewModel::selectGuideMode,
                     onSelectMode = viewModel::selectScannerMode,
                     onSetCeilingHeight = viewModel::setScanCeilingHeight,
-                    onSaveRoom = viewModel::saveScannedRoom
+                    onSaveRoom = viewModel::saveScannedRoom,
+                    onExitArScanner = { viewModel.selectTab(AppTab.PROJECTS) }
                 )
 
                 AppTab.FLOORPLAN -> FloorPlan2DScreen(
@@ -213,10 +220,13 @@ private fun RoomScanApp(
                     onSetWholeHouse = viewModel::setShowWholeHouseIn2D,
                     onSelectRoom = { viewModel.selectRoom(it) },
                     onUpdateWallLength = viewModel::updateWallLength,
+                    onBeginRoomEdit = viewModel::pushRoomEditSnapshot,
                     onMoveRoomCorner = viewModel::moveRoomCorner,
+                    onMoveRoomWallParallel = viewModel::moveRoomWallParallel,
                     onRemoveRoomCorner = viewModel::removeRoomCorner,
                     onInsertCornerOnWall = viewModel::insertCornerOnWall,
                     onSquareUpRoom = viewModel::squareUpRoomTo90,
+                    onUndoRoomEdit = viewModel::undoLastRoomEdit,
                     onAddOpening = viewModel::addOpeningToWall,
                     onOpenExport = { viewModel.setExportSheetVisible(true) }
                 )
@@ -233,12 +243,15 @@ private fun RoomScanApp(
             }
         }
 
-        FloatingGlassNavigationBar(
-            selectedTab = state.selectedTab,
-            onSelectTab = viewModel::selectTab,
-            forceDarkGlass = isLiveArView,
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
+        // Point #5: Hide FloatingGlassNavigationBar while the live ARCore scanner is open (single menu!)
+        if (!isLiveArView) {
+            FloatingGlassNavigationBar(
+                selectedTab = state.selectedTab,
+                onSelectTab = viewModel::selectTab,
+                forceDarkGlass = false,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
 
         // Dynamic Island-style Floating Spring Banner
         AnimatedVisibility(
@@ -250,7 +263,7 @@ private fun RoomScanApp(
             exit = fadeOut(tween(180)) + slideOutVertically(targetOffsetY = { -it }),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 10.dp, start = 20.dp, end = 20.dp)
+                .padding(top = if (isLiveArView) 62.dp else 10.dp, start = 20.dp, end = 20.dp)
         ) {
             Surface(
                 modifier = Modifier.shadow(12.dp, RoundedCornerShape(999.dp)),

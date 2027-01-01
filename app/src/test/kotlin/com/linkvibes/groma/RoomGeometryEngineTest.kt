@@ -156,4 +156,137 @@ class RoomGeometryEngineTest {
         assertTrue(removed != null)
         assertEquals(4, removed!!.corners.size)
     }
+
+    private fun assertAllCornersAre90Degrees(corners: List<Point2D>, label: String) {
+        val n = corners.size
+        for (i in corners.indices) {
+            val prev = corners[(i - 1 + n) % n]
+            val curr = corners[i]
+            val next = corners[(i + 1) % n]
+            val v1x = prev.x - curr.x
+            val v1y = prev.y - curr.y
+            val v2x = next.x - curr.x
+            val v2y = next.y - curr.y
+            val len1 = kotlin.math.hypot(v1x, v1y)
+            val len2 = kotlin.math.hypot(v2x, v2y)
+            assertTrue("$label wall too short at corner $i", len1 > 0.1f && len2 > 0.1f)
+            val cosAngle = kotlin.math.abs((v1x * v2x + v1y * v2y) / (len1 * len2))
+            assertTrue(
+                "$label corner $i deviated from 90° (|cos| = $cosAngle)",
+                cosAngle < 0.02f
+            )
+        }
+    }
+
+    @Test
+    fun updateWallLength_onLShape500to530_andUShape_preservesExact90DegreeCorners() {
+        // Point #7 exact regression test: L-shape with 5.00 m wall edited to 5.30 m
+        val lRoom = RoomModel(
+            name = "Cucina a L",
+            corners = listOf(
+                Point2D(0f, 0f),
+                Point2D(5.0f, 0f),
+                Point2D(5.0f, 2.0f),
+                Point2D(3.0f, 2.0f),
+                Point2D(3.0f, 4.0f),
+                Point2D(0f, 4.0f)
+            )
+        )
+        val resizedL = RoomGeometryEngine.updateWallLength(lRoom, wallIndex = 0, newLengthMeters = 5.30f)
+        val lLengths = RoomGeometryEngine.wallLengths(resizedL.corners, closed = true)
+        assertEquals(5.30f, lLengths[0], 0.02f)
+        assertEquals(2.00f, lLengths[1], 0.02f)
+        assertEquals(2.30f, lLengths[2], 0.02f)
+        assertAllCornersAre90Degrees(resizedL.corners, "Resized L-shape")
+        assertEquals(16.6f, RoomGeometryEngine.polygonArea(resizedL.corners), 0.05f)
+
+        // U-shape: resize wall 0 from 6.00 m -> 6.50 m
+        val uRoom = RoomModel(
+            name = "Salone a U",
+            corners = listOf(
+                Point2D(0f, 0f),
+                Point2D(6.0f, 0f),
+                Point2D(6.0f, 4.0f),
+                Point2D(4.0f, 4.0f),
+                Point2D(4.0f, 2.0f),
+                Point2D(2.0f, 2.0f),
+                Point2D(2.0f, 4.0f),
+                Point2D(0f, 4.0f)
+            )
+        )
+        val resizedU = RoomGeometryEngine.updateWallLength(uRoom, wallIndex = 0, newLengthMeters = 6.50f)
+        val uLengths = RoomGeometryEngine.wallLengths(resizedU.corners, closed = true)
+        assertEquals(6.50f, uLengths[0], 0.02f)
+        assertAllCornersAre90Degrees(resizedU.corners, "Resized U-shape")
+        assertEquals(22.0f, RoomGeometryEngine.polygonArea(resizedU.corners), 0.05f)
+
+        // Self-intersecting wall shrink (wall 0 shrunk to 1.0 m so (1,2) crosses inner recess at x=3) must be blocked!
+        val blockedL = RoomGeometryEngine.updateWallLength(lRoom, wallIndex = 0, newLengthMeters = 1.0f)
+        assertEquals("Self-intersecting resize must keep original room", lRoom.corners, blockedL.corners)
+    }
+
+    @Test
+    fun moveWallParallel_onRectangleLAndU_keepsWallParallelAndBlocksSelfIntersection() {
+        // 1. Rectangle: drag top wall (0->1) with diagonal finger motion (dx=+0.80, dy=-0.50)
+        // Only the normal component (dy=-0.50) must move the wall, keeping all 4 corners 90°!
+        val rect = RoomModel(
+            name = "Rettangolo",
+            corners = listOf(Point2D(0f, 0f), Point2D(4f, 0f), Point2D(4f, 3f), Point2D(0f, 3f))
+        )
+        val movedRect = RoomGeometryEngine.moveWallParallel(rect, wallIndex = 0, deltaWorld = Point2D(0.80f, -0.50f))
+        assertTrue(movedRect != null)
+        assertEquals(Point2D(0f, -0.50f), movedRect!!.corners[0])
+        assertEquals(Point2D(4f, -0.50f), movedRect.corners[1])
+        assertAllCornersAre90Degrees(movedRect.corners, "Parallel-dragged rectangle")
+        assertEquals(14.0f, RoomGeometryEngine.polygonArea(movedRect.corners), 0.05f)
+
+        // Pushing top wall past bottom wall (dy=+3.50) -> self-intersection -> MUST return null
+        val crossedRect = RoomGeometryEngine.moveWallParallel(rect, wallIndex = 0, deltaWorld = Point2D(0f, 3.50f))
+        assertTrue("Self-intersecting parallel wall drag must be rejected", crossedRect == null)
+
+        // 2. L-shape: drag inner vertical wall (3->4: (3,2)->(3,4)) right by +0.50 m
+        val lRoom = RoomModel(
+            name = "L",
+            corners = listOf(
+                Point2D(0f, 0f), Point2D(5f, 0f), Point2D(5f, 2f),
+                Point2D(3f, 2f), Point2D(3f, 4f), Point2D(0f, 4f)
+            )
+        )
+        val movedL = RoomGeometryEngine.moveWallParallel(lRoom, wallIndex = 3, deltaWorld = Point2D(0.50f, 0.90f))
+        assertTrue(movedL != null)
+        assertEquals(3.50f, movedL!!.corners[3].x, 0.01f)
+        assertEquals(3.50f, movedL.corners[4].x, 0.01f)
+        assertAllCornersAre90Degrees(movedL.corners, "Parallel-dragged L-shape")
+        assertEquals(17.0f, RoomGeometryEngine.polygonArea(movedL.corners), 0.05f)
+
+        // 3. U-shape: drag inner recess bottom wall (4->5: (4,2)->(2,2)) down by +0.40 m
+        val uRoom = RoomModel(
+            name = "U",
+            corners = listOf(
+                Point2D(0f, 0f), Point2D(6f, 0f), Point2D(6f, 4f), Point2D(4f, 4f),
+                Point2D(4f, 2f), Point2D(2f, 2f), Point2D(2f, 4f), Point2D(0f, 4f)
+            )
+        )
+        val movedU = RoomGeometryEngine.moveWallParallel(uRoom, wallIndex = 4, deltaWorld = Point2D(-0.75f, 0.40f))
+        assertTrue(movedU != null)
+        assertEquals(2.40f, movedU!!.corners[4].y, 0.01f)
+        assertEquals(2.40f, movedU.corners[5].y, 0.01f)
+        assertAllCornersAre90Degrees(movedU.corners, "Parallel-dragged U-shape")
+        assertEquals(20.8f, RoomGeometryEngine.polygonArea(movedU.corners), 0.05f)
+    }
+
+    @Test
+    fun squareUpRoomTo90_closesFinalCornerExactlyAt90Degrees() {
+        val skewedRect = RoomModel(
+            name = "Stanza storta",
+            corners = listOf(
+                Point2D(0f, 0f),
+                Point2D(4.00f, 0.00f),
+                Point2D(4.08f, 3.00f),
+                Point2D(0.10f, 3.06f)
+            )
+        )
+        val squared = RoomGeometryEngine.squareUpRoomTo90(skewedRect)
+        assertAllCornersAre90Degrees(squared.corners, "Squared rectangle")
+    }
 }

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.graphics.Paint
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -31,17 +32,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DoorFront
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.GetApp
+import androidx.compose.material.icons.outlined.GpsFixed
 import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Straighten
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.Window
@@ -53,6 +60,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -64,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +94,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -94,7 +104,11 @@ import com.linkvibes.groma.ar.ArCoreLiveFrameState
 import com.linkvibes.groma.ar.ArCoreSupportStatus
 import com.linkvibes.groma.ar.ArSessionCommandBus
 import com.linkvibes.groma.ar.AutoMergeResult
+import com.linkvibes.groma.ar.CloseAt90Result
+import com.linkvibes.groma.ar.Guide90Solver
+import com.linkvibes.groma.ar.GuideMode
 import com.linkvibes.groma.ar.MotionStabilityState
+import com.linkvibes.groma.ar.RaycastHitResult
 import com.linkvibes.groma.ar.mergeManualAndAutoCorners
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Opening
@@ -107,6 +121,7 @@ import com.linkvibes.groma.ui.theme.SpatialColors
 import com.linkvibes.groma.ui.viewmodel.ActiveScanState
 import com.linkvibes.groma.ui.viewmodel.RoomScanUiState
 import com.linkvibes.groma.ui.viewmodel.ScannerMode
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -117,6 +132,9 @@ fun ArScannerScreen(
     onArSessionClosed: (Long) -> Unit,
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
+    onExactCornerAnchored: (Point2D, Float, Boolean) -> Unit,
+    onTruncatedAfterCorner: (Int) -> Unit,
+    onAllAnchorsRealigned: (List<Point2D>, Float, Float) -> Unit,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
     onAutoCornersMerged: (List<Point2D>, List<Opening>, Float, Boolean) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
@@ -126,9 +144,11 @@ fun ArScannerScreen(
     onUndo: () -> Unit,
     onReset: () -> Unit,
     onToggleSnap90: () -> Unit,
+    onSelectGuideMode: (GuideMode) -> Unit,
     onSelectMode: (ScannerMode) -> Unit,
     onSetCeilingHeight: (Float) -> Unit,
-    onSaveRoom: () -> Boolean
+    onSaveRoom: () -> Boolean,
+    onExitArScanner: () -> Unit
 ) {
     val context = LocalContext.current
     val scan = state.scan
@@ -149,7 +169,8 @@ fun ArScannerScreen(
         if (!hasCameraPermission) {
             CameraPermissionPrompt(
                 onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                onSwitchToManual = { onSelectMode(ScannerMode.MANUAL) }
+                onSwitchToManual = { onSelectMode(ScannerMode.MANUAL) },
+                onExitArScanner = onExitArScanner
             )
         } else {
             LiveArCoreScannerContent(
@@ -158,6 +179,9 @@ fun ArScannerScreen(
                 onArSessionClosed = onArSessionClosed,
                 onArCoreFrameUpdate = onArCoreFrameUpdate,
                 onAnchorCornerAdded = onAnchorCornerAdded,
+                onExactCornerAnchored = onExactCornerAnchored,
+                onTruncatedAfterCorner = onTruncatedAfterCorner,
+                onAllAnchorsRealigned = onAllAnchorsRealigned,
                 onAutoCornersApplied = onAutoCornersApplied,
                 onAutoCornersMerged = onAutoCornersMerged,
                 onAnchorPlaceRejected = onAnchorPlaceRejected,
@@ -166,9 +190,11 @@ fun ArScannerScreen(
                 onUndo = onUndo,
                 onReset = onReset,
                 onToggleSnap90 = onToggleSnap90,
+                onSelectGuideMode = onSelectGuideMode,
                 onSelectMode = onSelectMode,
                 onSetCeilingHeight = onSetCeilingHeight,
-                onSaveRoom = onSaveRoom
+                onSaveRoom = onSaveRoom,
+                onExitArScanner = onExitArScanner
             )
         }
     } else {
@@ -201,17 +227,37 @@ fun ArScannerScreen(
 @Composable
 private fun CameraPermissionPrompt(
     onRequestPermission: () -> Unit,
-    onSwitchToManual: () -> Unit
+    onSwitchToManual: () -> Unit,
+    onExitArScanner: () -> Unit
 ) {
     val palette = SpatialColors.current
+    BackHandler(onBack = onExitArScanner)
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvasBg)
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-        contentAlignment = Alignment.Center
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp, vertical = 18.dp)
     ) {
         Surface(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .springBounce(onClick = onExitArScanner),
+            shape = CircleShape,
+            color = palette.surfacePure,
+            shadowElevation = 3.dp,
+            border = BorderStroke(0.6.dp, palette.hairline)
+        ) {
+            Icon(
+                Icons.Outlined.Close,
+                contentDescription = "Chiudi scanner",
+                tint = palette.inkPrimary,
+                modifier = Modifier.padding(10.dp).size(20.dp)
+            )
+        }
+
+        Surface(
+            modifier = Modifier.align(Alignment.Center),
             shape = RoundedCornerShape(26.dp),
             color = palette.surfacePure,
             shadowElevation = 8.dp,
@@ -284,6 +330,9 @@ private fun LiveArCoreScannerContent(
     onArSessionClosed: (Long) -> Unit,
     onArCoreFrameUpdate: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Boolean,
+    onExactCornerAnchored: (Point2D, Float, Boolean) -> Unit,
+    onTruncatedAfterCorner: (Int) -> Unit,
+    onAllAnchorsRealigned: (List<Point2D>, Float, Float) -> Unit,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
     onAutoCornersMerged: (List<Point2D>, List<Opening>, Float, Boolean) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
@@ -292,9 +341,11 @@ private fun LiveArCoreScannerContent(
     onUndo: () -> Unit,
     onReset: () -> Unit,
     onToggleSnap90: () -> Unit,
+    onSelectGuideMode: (GuideMode) -> Unit,
     onSelectMode: (ScannerMode) -> Unit,
     onSetCeilingHeight: (Float) -> Unit,
-    onSaveRoom: () -> Boolean
+    onSaveRoom: () -> Boolean,
+    onExitArScanner: () -> Unit
 ) {
     val palette = SpatialColors.current
     val haptics = LocalHapticFeedback.current
@@ -303,14 +354,73 @@ private fun LiveArCoreScannerContent(
     val live = scan.arLive
     val hit = live.floorHit
     val hasFloorLock = live.isTracking && hit != null
+
     var pendingAutoApply by remember { mutableStateOf<PendingAutoApply?>(null) }
-    var pendingProjectedConfirmDistance by remember { mutableStateOf<Float?>(null) }
-    var pendingObstacleForceDistance by remember { mutableStateOf<Float?>(null) }
+    var pendingProjectedConfirmHit by remember { mutableStateOf<RaycastHitResult?>(null) }
     var showOptionsSheet by remember { mutableStateOf(false) }
+    var showExitConfirmDialog by remember { mutableStateOf(false) }
+    var showMeasureDialog by remember { mutableStateOf(false) }
+    var measureInputText by remember { mutableStateOf("") }
+    var measureDirectionSign by remember { mutableFloatStateOf(1f) }
+    var tappedCornerIdx by remember { mutableStateOf<Int?>(null) }
+    var realigningCornerIdx by remember { mutableStateOf<Int?>(null) }
+
+    val isGuideActive = !scan.isClosed &&
+        realigningCornerIdx == null &&
+        scan.guideMode != GuideMode.FREE &&
+        scan.corners.size >= 2
+
+    val closeAt90 = remember(scan.corners, scan.isClosed) {
+        if (!scan.isClosed) Guide90Solver.computeCloseAt90(scan.corners) else CloseAt90Result.Unavailable
+    }
+
+    val cornerLabelPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#07080B")
+            textSize = 24f
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+    }
+    val guideLengthBgPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#E60E1017")
+            style = Paint.Style.FILL
+        }
+    }
+    val guideLengthBorderPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#CC22C55E")
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+    }
+    val guideLengthTextPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#E8FF2A")
+            textSize = 28f
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+    }
+
+    fun requestExitAr() {
+        if (realigningCornerIdx != null) {
+            realigningCornerIdx = null
+        } else if (scan.corners.isNotEmpty() || scan.isClosed) {
+            showExitConfirmDialog = true
+        } else {
+            onExitArScanner()
+        }
+    }
+
+    BackHandler(onBack = ::requestExitAr)
 
     fun triggerPlaceCornerWithGuard() {
-        if (hit != null && hit.isProjectedContinuity && hit.requiresConfirmation) {
-            pendingProjectedConfirmDistance = hit.distanceMeters
+        val currentHit = live.floorHit
+        if (currentHit != null && currentHit.isProjectedContinuity && currentHit.requiresConfirmation) {
+            // Freeze the EXACT hit shown in the confirmation dialog (Point #8)
+            pendingProjectedConfirmHit = currentHit
         } else {
             commandBus.requestPlaceCornerAnchor(allowUnverifiedProjection = false)
         }
@@ -319,6 +429,12 @@ private fun LiveArCoreScannerContent(
     LaunchedEffect(scan.arPreviewSnap?.snappedToClose) {
         if (scan.arPreviewSnap?.snappedToClose == true) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
+
+    LaunchedEffect(scan.corners.size) {
+        if (realigningCornerIdx != null && realigningCornerIdx!! !in scan.corners.indices) {
+            realigningCornerIdx = null
         }
     }
 
@@ -339,19 +455,25 @@ private fun LiveArCoreScannerContent(
     val autoClosedReady = scan.corners.isEmpty() && live.autoLoopClosed && live.autoDetectedCorners.size >= 3
     val autoPartialReady = scan.corners.isEmpty() && live.autoDetectedCorners.isNotEmpty() && !live.autoLoopClosed
     val showMergeChip = !scan.isClosed &&
+        realigningCornerIdx == null &&
         scan.corners.isNotEmpty() &&
         live.autoDetectedCorners.isNotEmpty() &&
         (previewMerge is AutoMergeResult.Success || live.autoDetectedCorners.size > scan.corners.size)
+
+    val latestProjectedCorners by rememberUpdatedState(live.projectedCorners)
+    val latestCornersCount by rememberUpdatedState(scan.corners.size)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // 1. Live OpenGL ES ARCore Camera Session with real per-corner Anchor tracking & vertical wall auto-detection
+        // 1. Live OpenGL ES ARCore Camera Session with Guide 90°, exact anchor placement & realignment
         ArCoreCameraView(
             commandBus = commandBus,
             isPerimeterClosed = scan.isClosed,
+            guideMode = scan.guideMode,
+            isRealigning = realigningCornerIdx != null,
             onSessionStarted = onArSessionStarted,
             onSessionClosed = onArSessionClosed,
             onFrameState = onArCoreFrameUpdate,
@@ -361,17 +483,50 @@ private fun LiveArCoreScannerContent(
                     commandBus.requestUndoLastAnchor()
                 }
             },
+            onExactCornerAnchored = onExactCornerAnchored,
+            onTruncatedAfterCorner = { idx ->
+                realigningCornerIdx = null
+                onTruncatedAfterCorner(idx)
+            },
+            onAllAnchorsRealigned = { pts, elevY, shiftM ->
+                realigningCornerIdx = null
+                onAllAnchorsRealigned(pts, elevY, shiftM)
+            },
             onAutoCornersApplied = onAutoCornersApplied,
             onAutoCornersMerged = onAutoCornersMerged,
             onAnchorPlaceRejected = onAnchorPlaceRejected,
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Live AR Overlay: Auto-detected Wall Baselines + Wall-Wall Corners + Pinned Perimeter
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        // 2. Live AR Overlay: Guide 90° line + vertical plumb edge + real-time length + tappable numbered corners
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures { tapOffset ->
+                        val corners = latestProjectedCorners
+                        val maxCount = latestCornersCount
+                        if (corners.isEmpty() || maxCount <= 0) return@detectTapGestures
+                        var bestIdx = -1
+                        var bestDist = 72f
+                        for (pt in corners) {
+                            if (pt.cornerIndex !in 0 until maxCount) continue
+                            val d = (Offset(pt.screenX, pt.screenY) - tapOffset).getDistance()
+                            if (d < bestDist) {
+                                bestDist = d
+                                bestIdx = pt.cornerIndex
+                            }
+                        }
+                        if (bestIdx >= 0) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            tappedCornerIdx = bestIdx
+                        }
+                    }
+                }
+        ) {
             for (seg in live.projectedAutoWalls) {
                 drawLine(
-                    color = Color(0xFF38BDF8).copy(alpha = 0.68f),
+                    color = Color(0xFF38BDF8).copy(alpha = 0.62f),
                     start = Offset(seg.startX, seg.startY),
                     end = Offset(seg.endX, seg.endY),
                     strokeWidth = 5f,
@@ -396,23 +551,37 @@ private fun LiveArCoreScannerContent(
                 drawPath(diamond, color = Color(0xFF07080B), style = Stroke(width = 2.5f))
             }
 
-            // 3D 90-degree visual laser guide rails on the floor (relative to 1st wall)
+            // Active 3D planar guide line (90° or Dritto) on the locked floor elevation
             if (live.projectedGuide90Rays.isNotEmpty()) {
-                val guideColor = if (scan.snap90Enabled) {
-                    Color(0xFF22C55E).copy(alpha = 0.72f)
-                } else {
-                    Color(0xFF22C55E).copy(alpha = 0.36f)
-                }
                 for (ray in live.projectedGuide90Rays) {
                     drawLine(
-                        color = guideColor,
+                        color = Color(0xFF22C55E).copy(alpha = 0.88f),
                         start = Offset(ray.startX, ray.startY),
                         end = Offset(ray.endX, ray.endY),
-                        strokeWidth = if (scan.snap90Enabled) 3.4f else 2.2f,
+                        strokeWidth = 5.5f,
                         cap = StrokeCap.Round,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 12f))
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 10f))
                     )
                 }
+            }
+
+            // 2.2 m vertical laser plumb edge rising from the guide candidate corner so the user
+            // aligns directly against the visible wall edge above furniture/washers/cabinets
+            live.projectedGuideVerticalEdge?.let { edge ->
+                drawLine(
+                    color = Color(0xFFE8FF2A).copy(alpha = 0.30f),
+                    start = Offset(edge.startX, edge.startY),
+                    end = Offset(edge.endX, edge.endY),
+                    strokeWidth = 14f,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = Color(0xFFE8FF2A),
+                    start = Offset(edge.startX, edge.startY),
+                    end = Offset(edge.endX, edge.endY),
+                    strokeWidth = 4.2f,
+                    cap = StrokeCap.Round
+                )
             }
 
             for (seg in live.projectedPinnedSegments) {
@@ -426,143 +595,240 @@ private fun LiveArCoreScannerContent(
             }
 
             val pts = live.projectedCorners
-            if (!scan.isClosed && pts.isNotEmpty() && hasFloorLock) {
-                val last = pts.last()
+            val lastPinnedProjected = pts.firstOrNull { it.cornerIndex == scan.corners.lastIndex }
+            val targetOffset = live.projectedGuideTarget?.let { Offset(it.screenX, it.screenY) }
+
+            if (!scan.isClosed && lastPinnedProjected != null && hasFloorLock) {
+                val previewEnd = if (isGuideActive && targetOffset != null) targetOffset else center
                 drawLine(
                     color = Color(0xFFE8FF2A),
-                    start = Offset(last.screenX, last.screenY),
-                    end = center,
-                    strokeWidth = 4f,
+                    start = Offset(lastPinnedProjected.screenX, lastPinnedProjected.screenY),
+                    end = previewEnd,
+                    strokeWidth = 4.5f,
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f))
                 )
+
+                // Live wall length pill right on the segment when Guide 90°/Dritto is active
+                val liveGuideLen = live.guideSignedLengthMeters?.let { abs(it) }
+                if (isGuideActive && liveGuideLen != null) {
+                    val mx = (lastPinnedProjected.screenX + previewEnd.x) * 0.5f
+                    val my = (lastPinnedProjected.screenY + previewEnd.y) * 0.5f
+                    val lenLabel = RoomGeometryEngine.formatLength(liveGuideLen, state.unitSystem)
+                    val tw = guideLengthTextPaint.measureText(lenLabel)
+                    drawIntoCanvas { canvas ->
+                        val native = canvas.nativeCanvas
+                        native.drawRoundRect(
+                            mx - tw * 0.5f - 16f, my - 21f,
+                            mx + tw * 0.5f + 16f, my + 21f,
+                            21f, 21f, guideLengthBgPaint
+                        )
+                        native.drawRoundRect(
+                            mx - tw * 0.5f - 16f, my - 21f,
+                            mx + tw * 0.5f + 16f, my + 21f,
+                            21f, 21f, guideLengthBorderPaint
+                        )
+                        native.drawText(lenLabel, mx, my + 10f, guideLengthTextPaint)
+                    }
+                }
             }
-            pts.forEachIndexed { idx, p ->
-                drawCircle(
-                    color = if (idx == 0) Color(0xFF22C55E) else Color.White,
-                    radius = 12f,
-                    center = Offset(p.screenX, p.screenY)
-                )
-                drawCircle(
-                    color = Color(0xFF07080B),
-                    radius = 5f,
-                    center = Offset(p.screenX, p.screenY)
-                )
+
+            // Highlight candidate floor intersection dot on guide line
+            if (isGuideActive && targetOffset != null) {
+                drawCircle(color = Color(0xFFE8FF2A).copy(alpha = 0.25f), radius = 26f, center = targetOffset)
+                drawCircle(color = Color(0xFFE8FF2A), radius = 11f, center = targetOffset)
+                drawCircle(color = Color(0xFF07080B), radius = 4.5f, center = targetOffset)
+            }
+
+            // Numbered tappable pinned corners (1, 2, 3...)
+            drawIntoCanvas { canvas ->
+                val native = canvas.nativeCanvas
+                pts.forEach { p ->
+                    val cornerIdx = p.cornerIndex
+                    val isRealignTarget = realigningCornerIdx == cornerIdx
+                    val fillColor = when {
+                        isRealignTarget -> Color(0xFFF59E0B)
+                        cornerIdx == 0 -> Color(0xFF22C55E)
+                        else -> Color.White
+                    }
+                    val pos = Offset(p.screenX, p.screenY)
+                    drawCircle(
+                        color = fillColor.copy(alpha = if (isRealignTarget) 0.35f else 0.22f),
+                        radius = if (isRealignTarget) 30f else 24f,
+                        center = pos
+                    )
+                    drawCircle(
+                        color = fillColor,
+                        radius = 17f,
+                        center = pos
+                    )
+                    drawCircle(
+                        color = Color(0xFF07080B),
+                        radius = 17f,
+                        center = pos,
+                        style = Stroke(width = 2.2f)
+                    )
+                    if (cornerIdx >= 0) {
+                        native.drawText("${cornerIdx + 1}", p.screenX, p.screenY + 8.5f, cornerLabelPaint)
+                    }
+                }
             }
         }
 
-        // 3. Center ARCore Floor Hit-Test Reticle (circle strictly at exact screen center!)
+        // 3. Center ARCore Reticle (with real-time Guide 90° wall length & parallel-aim warning)
+        val liveGuideLenAbs = live.guideSignedLengthMeters?.let { abs(it) }
         ArCoreFloorReticle(
             hasFloorLock = hasFloorLock,
+            isGuideActive = isGuideActive,
+            guideLabel = scan.guideMode.labelIt,
+            guideWallLengthMeters = if (isGuideActive) liveGuideLenAbs else null,
             isProjectedContinuity = hit?.isProjectedContinuity == true,
             requiresConfirmation = hit?.requiresConfirmation == true,
             hasWarning = live.elevationWarningIt != null ||
-                live.wallBlockedWarningIt != null ||
+                live.guideWarningIt != null ||
+                (!isGuideActive && live.wallBlockedWarningIt != null) ||
                 live.motionStability != MotionStabilityState.SMOOTH,
             distanceMeters = hit?.distanceMeters,
-            hintText = live.sessionError ?: live.motionGuidanceIt ?: live.wallBlockedWarningIt ?: live.trackingHintIt,
+            hintText = live.sessionError
+                ?: live.motionGuidanceIt
+                ?: live.guideWarningIt
+                ?: (if (!isGuideActive) live.wallBlockedWarningIt else null)
+                ?: live.trackingHintIt,
             snappedToClose = scan.arPreviewSnap?.snappedToClose == true,
             snappedAngleDeg = scan.arPreviewSnap?.snappedAngleDeg,
             unitSystem = state.unitSystem
         )
 
-        // 4. Minimal Guided Top HUD (1 status pill + options button + compact minimap once geometry exists)
-        Row(
+        // 4. Top HUD: X Close Button (Point #5) + Status Pill + 90°/Dritto/Libero Quick Selector + Options + Minimap
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = SpatialColors.GlassDark,
-                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val dotColor = when {
-                        live.sessionError != null -> Color(0xFFEF4444)
-                        live.motionStability != MotionStabilityState.SMOOTH -> Color(0xFFF59E0B)
-                        scan.isClosed || autoClosedReady -> Color(0xFF22C55E)
-                        live.detectedWallsCount > 0 || hasFloorLock -> Color(0xFF38BDF8)
-                        else -> Color(0xFFF59E0B)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    val statusLabel = when {
-                        live.sessionError != null -> "Errore ARCore"
-                        live.motionStability == MotionStabilityState.ABRUPT_JERK -> "Rallenta il movimento"
-                        live.motionStability == MotionStabilityState.FAST_TURN -> "Gira più piano"
-                        scan.isClosed -> "Stanza pronta · ${scan.corners.size} angoli"
-                        autoClosedReady -> "Stanza rilevata · ${live.autoDetectedCorners.size} angoli"
-                        scan.corners.isNotEmpty() -> "${scan.corners.size} angoli fissati"
-                        live.detectedWallsCount > 0 -> "Gira piano · ${live.detectedWallsCount} pareti"
-                        hasFloorLock -> "Pavimento ok · gira lungo le pareti"
-                        live.isTracking -> "Inquadra il pavimento"
-                        else -> "Avvio ARCore..."
-                    }
-                    Text(statusLabel, style = MaterialTheme.typography.labelMedium, color = Color.White)
-                }
-            }
-
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Quick 1-tap 90° Guide toggle right on the camera HUD
+                    // Single-menu top-left X close button with unsaved corners confirmation
                     Surface(
-                        modifier = Modifier.springBounce(onClick = onToggleSnap90),
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (scan.snap90Enabled) Color(0xE622C55E) else SpatialColors.GlassDark,
-                        border = BorderStroke(
-                            0.8.dp,
-                            if (scan.snap90Enabled) Color.White.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.2f)
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Outlined.GridOn,
-                                contentDescription = "Guida 90°",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "90°",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    Surface(
-                        modifier = Modifier.springBounce(onClick = { showOptionsSheet = true }),
+                        modifier = Modifier.springBounce(onClick = ::requestExitAr),
                         shape = CircleShape,
                         color = SpatialColors.GlassDark,
-                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.2f))
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.24f))
                     ) {
                         Icon(
-                            Icons.Outlined.Tune,
-                            contentDescription = "Opzioni rilievo",
+                            Icons.Outlined.Close,
+                            contentDescription = "Chiudi scanner",
                             tint = Color.White,
                             modifier = Modifier.padding(10.dp).size(20.dp)
                         )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = SpatialColors.GlassDark,
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val dotColor = when {
+                                live.sessionError != null -> Color(0xFFEF4444)
+                                realigningCornerIdx != null -> Color(0xFFF59E0B)
+                                live.motionStability != MotionStabilityState.SMOOTH -> Color(0xFFF59E0B)
+                                live.guideWarningIt != null -> Color(0xFFF59E0B)
+                                scan.isClosed || autoClosedReady -> Color(0xFF22C55E)
+                                isGuideActive && live.guideHit != null -> Color(0xFF22C55E)
+                                live.detectedWallsCount > 0 || hasFloorLock -> Color(0xFF38BDF8)
+                                else -> Color(0xFFF59E0B)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            val statusLabel = when {
+                                live.sessionError != null -> "Errore ARCore"
+                                realigningCornerIdx != null -> "Riallinea Angolo ${realigningCornerIdx!! + 1}"
+                                live.motionStability == MotionStabilityState.ABRUPT_JERK -> "Rallenta il movimento"
+                                live.motionStability == MotionStabilityState.FAST_TURN -> "Gira più piano"
+                                scan.isClosed -> "Stanza pronta · ${scan.corners.size} angoli"
+                                autoClosedReady -> "Stanza rilevata · ${live.autoDetectedCorners.size} angoli"
+                                isGuideActive && liveGuideLenAbs != null ->
+                                    "${scan.corners.size} angoli · ${RoomGeometryEngine.formatLength(liveGuideLenAbs, state.unitSystem)}"
+                                scan.corners.isNotEmpty() -> "${scan.corners.size} angoli · tocca un numero"
+                                live.detectedWallsCount > 0 -> "Gira piano · ${live.detectedWallsCount} pareti"
+                                hasFloorLock -> "Pavimento ok · fissa 1° angolo"
+                                live.isTracking -> "Inquadra il pavimento"
+                                else -> "Avvio ARCore..."
+                            }
+                            Text(statusLabel, style = MaterialTheme.typography.labelMedium, color = Color.White)
+                        }
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier.springBounce(onClick = { showOptionsSheet = true }),
+                    shape = CircleShape,
+                    color = SpatialColors.GlassDark,
+                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.2f))
+                ) {
+                    Icon(
+                        Icons.Outlined.Tune,
+                        contentDescription = "Opzioni rilievo",
+                        tint = Color.White,
+                        modifier = Modifier.padding(10.dp).size(20.dp)
+                    )
+                }
+            }
+
+            // Second top row: Quick 90° | Dritto | Libero selector (left) + Compact Minimap (right)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = SpatialColors.GlassDark,
+                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GuideMode.entries.forEach { mode ->
+                            val selected = scan.guideMode == mode
+                            val pillColor = when {
+                                selected && mode == GuideMode.ORTHO_90 -> Color(0xE622C55E)
+                                selected && mode == GuideMode.STRAIGHT -> Color(0xE638BDF8)
+                                selected -> Color(0xE6F59E0B)
+                                else -> Color.Transparent
+                            }
+                            Surface(
+                                modifier = Modifier.springBounce(onClick = { onSelectGuideMode(mode) }),
+                                shape = RoundedCornerShape(999.dp),
+                                color = pillColor
+                            ) {
+                                Text(
+                                    text = mode.labelIt,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected && mode != GuideMode.ORTHO_90) Color(0xFF07080B) else Color.White,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -572,53 +838,138 @@ private fun LiveArCoreScannerContent(
             }
         }
 
-        // 5. Guided 1-Button Bottom Action Bar (leaves ~85% of the live camera unobstructed
-        //    and respects navigationBarsPadding so it NEVER overlaps FloatingGlassNavigationBar!)
+        // 5. Single Bottom Action Bar (FloatingGlassNavigationBar is HIDDEN in live AR -> navigationBarsPadding() + 12.dp!)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Explicit Force-Behind-Obstacle pill when a washing machine / cabinet blocks the floor corner
-            val blockedCandidate = live.blockedObstacleCandidate
-            if (!scan.isClosed && scan.corners.isNotEmpty() && blockedCandidate != null && live.wallBlockedWarningIt != null) {
+            // Realignment banner when re-aiming at an existing corner after tracking loss (Point #4)
+            realigningCornerIdx?.let { targetIdx ->
                 Surface(
-                    modifier = Modifier.springBounce(onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        pendingObstacleForceDistance = blockedCandidate.distanceMeters
-                    }),
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color(0xF0D97706),
-                    shadowElevation = 6.dp
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xEE1F1606),
+                    border = BorderStroke(1.dp, Color(0xFFF59E0B))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            Icons.Outlined.GridOn,
+                            Icons.Outlined.GpsFixed,
                             contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(15.dp)
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(18.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (scan.corners.size >= 2) {
-                                "Forza angolo su guida 90° (${RoomGeometryEngine.formatLength(blockedCandidate.distanceMeters, state.unitSystem)})"
-                            } else {
-                                "Forza punto dietro ostacolo (${RoomGeometryEngine.formatLength(blockedCandidate.distanceMeters, state.unitSystem)})"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "Mira di nuovo all'Angolo ${targetIdx + 1} sul pavimento per riallineare tutti i punti",
+                            style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
-                            fontWeight = FontWeight.Bold
+                            modifier = Modifier.weight(1f)
                         )
+                        TextButton(onClick = { realigningCornerIdx = null }) {
+                            Text("Annulla", color = Color(0xFFF59E0B), fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
+
+            // Contextual Guide Precision Tools: «Scrivi misura» (Point #2) & «Chiudi a 90°» (Point #3)
+            val canScriviMisura = !scan.isClosed &&
+                realigningCornerIdx == null &&
+                scan.corners.size >= 2 &&
+                scan.guideMode != GuideMode.FREE
+            val canClose90 = !scan.isClosed &&
+                realigningCornerIdx == null &&
+                closeAt90 !is CloseAt90Result.Unavailable
+
+            if (canScriviMisura || canClose90) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (canScriviMisura) {
+                        Surface(
+                            modifier = Modifier.springBounce(onClick = {
+                                measureDirectionSign = if ((live.guideSignedLengthMeters ?: 1f) >= 0f) 1f else -1f
+                                measureInputText = ""
+                                showMeasureDialog = true
+                            }),
+                            shape = RoundedCornerShape(999.dp),
+                            color = SpatialColors.GlassDark,
+                            border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.28f)),
+                            shadowElevation = 6.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Straighten,
+                                    contentDescription = null,
+                                    tint = Color(0xFFE8FF2A),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Scrivi misura",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    if (canClose90) {
+                        Surface(
+                            modifier = Modifier.springBounce(onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                when (val res = closeAt90) {
+                                    is CloseAt90Result.AddCornerAndClose -> {
+                                        commandBus.requestPlaceExactAnchor(
+                                            point = res.missingCorner,
+                                            floorElevationY = scan.arFloorElevationY,
+                                            closeAfter = true
+                                        )
+                                    }
+                                    CloseAt90Result.DirectClose -> onCloseArPerimeter()
+                                    CloseAt90Result.Unavailable -> Unit
+                                }
+                            }),
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xE616A34A),
+                            border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.35f)),
+                            shadowElevation = 6.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Outlined.AutoFixHigh,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Chiudi a 90°",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (scan.hasAutoDetectedCorners) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -697,6 +1048,25 @@ private fun LiveArCoreScannerContent(
             val onPrimaryAction: () -> Unit
 
             when {
+                realigningCornerIdx != null -> {
+                    val targetIdx = realigningCornerIdx!!
+                    primaryActionLabel = if (hasFloorLock) "Conferma riallineamento" else "Inquadra Angolo ${targetIdx + 1}..."
+                    primaryActionColor = if (hasFloorLock) Color(0xFFD97706) else palette.surfaceSoft
+                    primaryActionTextColor = if (hasFloorLock) Color.White else dockSec
+                    primaryActionEnabled = hasFloorLock
+                    primaryActionIcon = Icons.Outlined.GpsFixed
+                    onPrimaryAction = {
+                        val realignHit = live.floorHit
+                        if (realignHit != null) {
+                            commandBus.requestRealignAllAnchors(
+                                cornerIndex = targetIdx,
+                                targetPoint = realignHit.floorPoint,
+                                targetFloorY = realignHit.floorElevationY
+                            )
+                            realigningCornerIdx = null
+                        }
+                    }
+                }
                 scan.isClosed -> {
                     primaryActionLabel = "Salva & Modello 3D"
                     primaryActionColor = palette.sageGreen
@@ -738,14 +1108,27 @@ private fun LiveArCoreScannerContent(
                     onPrimaryAction = onCloseArPerimeter
                 }
                 else -> {
+                    val guideReady = isGuideActive && live.guideHit != null
+                    val canPlace = if (isGuideActive) guideReady else hasFloorLock
                     primaryActionLabel = when {
-                        !hasFloorLock -> "Inquadra il pavimento..."
+                        isGuideActive && !guideReady -> live.guideWarningIt ?: "Mira lo spigolo sulla guida..."
+                        !canPlace -> "Inquadra il pavimento..."
                         scan.corners.isEmpty() -> "Fissa 1° Angolo"
+                        isGuideActive && liveGuideLenAbs != null ->
+                            "Fissa Angolo (${scan.corners.size + 1}) · ${RoomGeometryEngine.formatLength(liveGuideLenAbs, state.unitSystem)}"
                         else -> "Fissa Angolo (${scan.corners.size + 1})"
                     }
-                    primaryActionColor = if (hasFloorLock) palette.spatialBlue else palette.surfaceSoft
-                    primaryActionTextColor = if (hasFloorLock) palette.onPrimaryAccent else dockSec
-                    primaryActionEnabled = hasFloorLock
+                    primaryActionColor = when {
+                        !canPlace -> palette.surfaceSoft
+                        isGuideActive -> Color(0xFF16A34A)
+                        else -> palette.spatialBlue
+                    }
+                    primaryActionTextColor = when {
+                        !canPlace -> dockSec
+                        isGuideActive -> Color.White
+                        else -> palette.onPrimaryAccent
+                    }
+                    primaryActionEnabled = canPlace
                     primaryActionIcon = Icons.Outlined.Add
                     onPrimaryAction = { triggerPlaceCornerWithGuard() }
                 }
@@ -1106,65 +1489,203 @@ private fun LiveArCoreScannerContent(
             )
         }
 
-        pendingProjectedConfirmDistance?.let { distMeters ->
+        // Point #8: «Fissa comunque» anchors the EXACT frozen point shown in this dialog
+        pendingProjectedConfirmHit?.let { frozenHit ->
             AlertDialog(
-                onDismissRequest = { pendingProjectedConfirmDistance = null },
+                onDismissRequest = { pendingProjectedConfirmHit = null },
                 title = { Text("Confermi l'angolo stimato?") },
                 text = {
                     Text(
                         text = "Nessuna parete nota in questa direzione: il punto sul pavimento " +
-                            "(${RoomGeometryEngine.formatLength(distMeters, state.unitSystem)}) è stimato dalla quota del 1° angolo. " +
-                            "Se stai mirando sopra il battiscopa, il punto può cadere oltre il muro. Vuoi fissarlo comunque?"
+                            "(${RoomGeometryEngine.formatLength(frozenHit.distanceMeters, state.unitSystem)}) è stimato dalla quota del 1° angolo. " +
+                            "Se confermi verrà fissato esattamente questo punto senza ricampionare la camera."
                     )
                 },
                 confirmButton = {
                     Button(
                         onClick = {
-                            commandBus.requestPlaceCornerAnchor(allowUnverifiedProjection = true)
-                            pendingProjectedConfirmDistance = null
+                            commandBus.requestPlaceExactAnchor(
+                                point = frozenHit.floorPoint,
+                                floorElevationY = frozenHit.floorElevationY,
+                                closeAfter = false
+                            )
+                            pendingProjectedConfirmHit = null
                         }
                     ) {
                         Text("Fissa comunque")
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingProjectedConfirmDistance = null }) {
+                    TextButton(onClick = { pendingProjectedConfirmHit = null }) {
                         Text("Annulla")
                     }
                 }
             )
         }
 
-        pendingObstacleForceDistance?.let { distMeters ->
+        // Point #2: «Scrivi misura» dialog (exact tape-measure length along active guide line)
+        if (showMeasureDialog) {
+            val activeGuide = Guide90Solver.computeGuideLine(scan.corners, scan.guideMode)
+            val parsedMeters = measureInputText.trim().replace(',', '.').toFloatOrNull()
+            val candidatePt = if (activeGuide != null && parsedMeters != null) {
+                Guide90Solver.pointAtMeasuredLength(activeGuide, parsedMeters, measureDirectionSign)
+            } else {
+                null
+            }
+            val wouldSelfIntersect = candidatePt != null &&
+                RoomGeometryEngine.hasSelfIntersection(scan.corners + candidatePt, closed = false)
+            val canConfirmMeasure = candidatePt != null && !wouldSelfIntersect
+
             AlertDialog(
-                onDismissRequest = { pendingObstacleForceDistance = null },
-                title = { Text("Forzare l'angolo dietro l'ostacolo?") },
+                onDismissRequest = { showMeasureDialog = false },
+                title = { Text("Scrivi misura (${scan.guideMode.labelIt})") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Inserisci la lunghezza misurata col metro lungo la guida ${scan.guideMode.labelIt}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.inkSecondary
+                        )
+                        OutlinedTextField(
+                            value = measureInputText,
+                            onValueChange = { measureInputText = it },
+                            label = { Text("Lunghezza parete (metri)") },
+                            placeholder = { Text("es. 3,45") },
+                            suffix = { Text("m") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            isError = measureInputText.isNotBlank() && !canConfirmMeasure
+                        )
+                        if (wouldSelfIntersect) {
+                            Text(
+                                text = "Questa misura incrocerebbe una parete esistente: inverti la direzione o verifica il valore.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFEF4444)
+                            )
+                        }
+                        Surface(
+                            modifier = Modifier.springBounce(onClick = { measureDirectionSign = -measureDirectionSign }),
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.surfaceTinted
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Outlined.SwapHoriz,
+                                    contentDescription = null,
+                                    tint = palette.spatialBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (measureDirectionSign >= 0f) "Direzione: lato positivo (tocca per invertire)" else "Direzione: lato opposto (tocca per invertire)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.spatialBlue,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = canConfirmMeasure,
+                        onClick = {
+                            if (candidatePt != null) {
+                                commandBus.requestPlaceExactAnchor(
+                                    point = candidatePt,
+                                    floorElevationY = scan.arFloorElevationY,
+                                    closeAfter = false
+                                )
+                                showMeasureDialog = false
+                            }
+                        }
+                    ) {
+                        Text("Fissa angolo")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showMeasureDialog = false }) {
+                        Text("Annulla")
+                    }
+                }
+            )
+        }
+
+        // Point #4: Tap on an already-placed corner -> «Riparti da qui» & «Riallinea»
+        tappedCornerIdx?.let { idx ->
+            val canTruncate = idx < scan.corners.lastIndex || scan.isClosed
+            AlertDialog(
+                onDismissRequest = { tappedCornerIdx = null },
+                title = { Text("Angolo ${idx + 1}") },
                 text = {
                     Text(
-                        text = if (scan.corners.size >= 2) {
-                            "Il punto stimato (${RoomGeometryEngine.formatLength(distMeters, state.unitSystem)}) verrà allineato automaticamente alla guida 90° rispetto alla 1ª parete, anche dietro lavatrice o mobili. Potrai comunque rifinirlo trascinando gli angoli in Planimetria 2D."
-                        } else {
-                            "Il punto stimato (${RoomGeometryEngine.formatLength(distMeters, state.unitSystem)}) verrà forzato alla quota del pavimento dietro l'ostacolo. Potrai comunque rifinirlo in Planimetria 2D."
-                        }
+                        text = "Scegli «Riparti da qui» per rimuovere gli angoli successivi e riprendere il rilievo, " +
+                            "oppure «Riallinea» per mirare di nuovo questo angolo e spostare tutti gli ancoraggi dello scarto dopo una perdita di tracciamento."
                     )
                 },
                 confirmButton = {
                     Button(
                         onClick = {
-                            commandBus.requestPlaceCornerAnchor(
-                                allowUnverifiedProjection = true,
-                                allowBehindObstacle = true,
-                                snapForcedTo90Guide = true
-                            )
-                            pendingObstacleForceDistance = null
+                            realigningCornerIdx = idx
+                            tappedCornerIdx = null
                         }
                     ) {
-                        Text("Forza su guida 90°")
+                        Text("Riallinea")
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingObstacleForceDistance = null }) {
-                        Text("Annulla")
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { tappedCornerIdx = null }) {
+                            Text("Annulla")
+                        }
+                        if (canTruncate) {
+                            TextButton(
+                                onClick = {
+                                    commandBus.requestTruncateAfter(idx)
+                                    tappedCornerIdx = null
+                                }
+                            ) {
+                                Text("Riparti da qui", color = Color(0xFFD97706))
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        // Point #5: Exit confirmation when corners exist in live AR scanner
+        if (showExitConfirmDialog) {
+            AlertDialog(
+                onDismissRequest = { showExitConfirmDialog = false },
+                title = { Text("Chiudere lo scanner AR?") },
+                text = {
+                    Text(
+                        text = "Hai ${scan.corners.size} angoli fissati non ancora salvati. " +
+                            "Se esci adesso il rilievo corrente verrà azzerato."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFEF4444),
+                            contentColor = Color.White
+                        ),
+                        onClick = {
+                            commandBus.requestClearAnchors()
+                            onReset()
+                            showExitConfirmDialog = false
+                            onExitArScanner()
+                        }
+                    ) {
+                        Text("Esci senza salvare")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showExitConfirmDialog = false }) {
+                        Text("Continua rilievo")
                     }
                 }
             )
@@ -1497,6 +2018,9 @@ private fun ManualDrawingContent(
 @Composable
 private fun BoxScope.ArCoreFloorReticle(
     hasFloorLock: Boolean,
+    isGuideActive: Boolean,
+    guideLabel: String,
+    guideWallLengthMeters: Float?,
     isProjectedContinuity: Boolean,
     requiresConfirmation: Boolean,
     hasWarning: Boolean,
@@ -1510,6 +2034,7 @@ private fun BoxScope.ArCoreFloorReticle(
         targetValue = when {
             hasWarning -> Color(0xFFF59E0B)
             snappedToClose -> Color(0xFF22C55E)
+            isGuideActive && guideWallLengthMeters != null -> Color(0xFF22C55E)
             hasFloorLock && isProjectedContinuity -> Color(0xFF38BDF8)
             hasFloorLock -> Color(0xFFE8FF2A)
             else -> Color.White.copy(alpha = 0.7f)
@@ -1537,10 +2062,19 @@ private fun BoxScope.ArCoreFloorReticle(
             drawCircle(color = accent.copy(alpha = if (hasFloorLock) 0.22f else 0.08f), radius = r)
             drawCircle(color = accent, radius = r, style = Stroke(width = 3f))
             drawCircle(color = accent, radius = 5.5f)
+            if (isGuideActive) {
+                // Vertical plumb hairline inside reticle to help sight the wall edge above furniture
+                drawLine(
+                    color = accent.copy(alpha = 0.85f),
+                    start = Offset(center.x, 4f),
+                    end = Offset(center.x, size.height - 4f),
+                    strokeWidth = 2f
+                )
+            }
         }
     }
 
-    // Distance/status label positioned independently below the crosshair circle.
+    // Distance/guide length label positioned independently below the crosshair circle.
     Surface(
         modifier = Modifier
             .align(Alignment.Center)
@@ -1550,20 +2084,26 @@ private fun BoxScope.ArCoreFloorReticle(
         color = Color(0xDE0E1017),
         border = BorderStroke(0.8.dp, accent.copy(alpha = 0.65f))
     ) {
-        val label = if (hasFloorLock && !hasWarning && distanceMeters != null) {
-            val continuityTag = when {
-                isProjectedContinuity && requiresConfirmation -> " · Stima (conferma)"
-                isProjectedContinuity -> " · Continuità"
-                else -> ""
+        val label = when {
+            hasWarning -> hintText
+            isGuideActive && guideWallLengthMeters != null -> {
+                val closeTag = if (snappedToClose) " · Chiudi" else ""
+                "Guida $guideLabel · ${RoomGeometryEngine.formatLength(guideWallLengthMeters, unitSystem)}$closeTag"
             }
-            val snapTag = when {
-                snappedToClose -> " · Chiudi"
-                snappedAngleDeg != null -> " · ${snappedAngleDeg}°"
-                else -> ""
+            hasFloorLock && distanceMeters != null -> {
+                val continuityTag = when {
+                    isProjectedContinuity && requiresConfirmation -> " · Stima (conferma)"
+                    isProjectedContinuity -> " · Continuità"
+                    else -> ""
+                }
+                val snapTag = when {
+                    snappedToClose -> " · Chiudi"
+                    snappedAngleDeg != null -> " · ${snappedAngleDeg}°"
+                    else -> ""
+                }
+                "${RoomGeometryEngine.formatLength(distanceMeters, unitSystem)}$continuityTag$snapTag"
             }
-            "${RoomGeometryEngine.formatLength(distanceMeters, unitSystem)}$continuityTag$snapTag"
-        } else {
-            hintText
+            else -> hintText
         }
         Text(
             text = label,

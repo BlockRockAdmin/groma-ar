@@ -5,11 +5,16 @@ import com.linkvibes.groma.ar.ArCoreSupportStatus
 import com.linkvibes.groma.ar.ArHardwareProbe
 import com.linkvibes.groma.ar.ArScanSessionGuard
 import com.linkvibes.groma.ar.AutoMergeResult
+import com.linkvibes.groma.ar.CloseAt90Result
 import com.linkvibes.groma.ar.FloorElevationCheck
 import com.linkvibes.groma.ar.FloorPlanePolicy
+import com.linkvibes.groma.ar.Guide90Solver
+import com.linkvibes.groma.ar.GuideMode
+import com.linkvibes.groma.ar.GuideRayResult
 import com.linkvibes.groma.ar.MergedCornerSlot
 import com.linkvibes.groma.ar.mergeManualAndAutoCorners
 import com.linkvibes.groma.ar.rebuildCornersFromAnchors
+import com.linkvibes.groma.ar.shiftCornersForRealignment
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.OpeningType
@@ -513,5 +518,276 @@ class ArScanPolicyTest {
             autoLoopClosed = true
         )
         assertTrue(rejectedOpening is AutoMergeResult.Rejected)
+    }
+
+    // --- Point #1, #2, #3, #4, #8: Guide 90°, Scrivi Misura, Chiudi a 90°, Riallinea, Open-Chain Merge ---
+
+    @Test
+    fun guide90Solver_occludedCornerAboveFurniture_computesExactPointOnRectLAndU() {
+        fun rotate(p: Point2D, deg: Double): Point2D {
+            val rad = deg * PI / 180.0
+            val c = cos(rad).toFloat()
+            val s = sin(rad).toFloat()
+            return Point2D(p.x * c - p.y * s, p.x * s + p.y * c)
+        }
+
+        // 1. Rectangle (4 x 3 m) rotated by 15° (verifies 1st-wall reference frame!)
+        val rect = listOf(
+            Point2D(0f, 0f),
+            Point2D(4f, 0f),
+            Point2D(4f, 3f),
+            Point2D(0f, 3f)
+        ).map { rotate(it, 15.0) }
+
+        // 2. L-shape (6 corners, area = 16 m²)
+        val lShape = listOf(
+            Point2D(0f, 0f),
+            Point2D(5f, 0f),
+            Point2D(5f, 2f),
+            Point2D(3f, 2f),
+            Point2D(3f, 4f),
+            Point2D(0f, 4f)
+        )
+
+        // 3. U-shape (8 corners, area = 20 m²)
+        val uShape = listOf(
+            Point2D(0f, 0f),
+            Point2D(6f, 0f),
+            Point2D(6f, 4f),
+            Point2D(4f, 4f),
+            Point2D(4f, 2f),
+            Point2D(2f, 2f),
+            Point2D(2f, 4f),
+            Point2D(0f, 4f)
+        )
+
+        data class RoomCase(val name: String, val poly: List<Point2D>, val camPos: Point2D, val area: Float)
+        val cases = listOf(
+            RoomCase("Rectangle 15deg", rect, rotate(Point2D(1.8f, 1.4f), 15.0), 12f),
+            RoomCase("L-shape", lShape, Point2D(1.6f, 1.2f), 16f),
+            RoomCase("U-shape", uShape, Point2D(3.0f, 1.0f), 20f)
+        )
+
+        for (tc in cases) {
+            // Corners 0 and 1 placed on visible floor; corners 2..n-1 are occluded behind furniture
+            // and computed strictly in plan (x, z) by aiming horizontally at the visible upper corner!
+            val scanned = mutableListOf(tc.poly[0], tc.poly[1])
+            for (idx in 2 until tc.poly.size) {
+                val guide = Guide90Solver.computeGuideLine(scanned, GuideMode.ORTHO_90)
+                assertNotNull("${tc.name}: guide null at corner $idx", guide)
+                val target = tc.poly[idx]
+                // Pick a realistic standing position off the guide line (> 20° crossing angle)
+                val g = guide!!
+                val nx = -g.dirZ
+                val nz = g.dirX
+                val candidateCam = tc.camPos
+                val aimX = target.x - candidateCam.x
+                val aimZ = target.y - candidateCam.y
+                val aimLen = kotlin.math.hypot(aimX, aimZ)
+                val sinCross = if (aimLen > 0.5f) kotlin.math.abs((aimX / aimLen) * g.dirZ - (aimZ / aimLen) * g.dirX) else 0f
+                val cam = if (sinCross >= 0.45f) {
+                    candidateCam
+                } else {
+                    // User steps aside perpendicularly from the guide line so the sightline crosses cleanly
+                    Point2D(target.x + nx * 1.8f - g.dirX * 1.2f, target.y + nz * 1.8f - g.dirZ * 1.2f)
+                }
+                val hit = Guide90Solver.intersectAimWithGuide(
+                    camX = cam.x,
+                    camZ = cam.y,
+                    aimDirX = target.x - cam.x,
+                    aimDirZ = target.y - cam.y,
+                    guide = g
+                )
+                assertTrue("${tc.name} corner $idx expected Hit, got $hit", hit is GuideRayResult.Hit)
+                val ok = hit as GuideRayResult.Hit
+                assertEquals("${tc.name} corner $idx X", target.x, ok.cornerPoint.x, 0.03f)
+                assertEquals("${tc.name} corner $idx Z", target.y, ok.cornerPoint.y, 0.03f)
+                val expectedWallLen = RoomGeometryEngine.distance(tc.poly[idx - 1], target)
+                assertEquals(
+                    "${tc.name} corner $idx live length",
+                    expectedWallLen,
+                    kotlin.math.abs(ok.signedLengthMeters),
+                    0.03f
+                )
+                assertTrue(ok.cameraDistanceMeters > 0f)
+                scanned.add(ok.cornerPoint)
+            }
+            assertFalse("${tc.name} self-intersects", RoomGeometryEngine.hasSelfIntersection(scanned, closed = true))
+            assertEquals("${tc.name} area", tc.area, RoomGeometryEngine.polygonArea(scanned), 0.15f)
+        }
+
+        // Also test GuideMode.STRAIGHT ("Dritto") extending a wall straight past a pillar/obstacle
+        val straightGuide = Guide90Solver.computeGuideLine(
+            listOf(Point2D(0f, 0f), Point2D(2f, 0f)),
+            GuideMode.STRAIGHT
+        )
+        assertNotNull(straightGuide)
+        val straightHit = Guide90Solver.intersectAimWithGuide(
+            camX = 2.0f,
+            camZ = 2.0f,
+            aimDirX = 2.5f, // aiming toward (4.5, 0) from (2, 2)
+            aimDirZ = -2.0f,
+            guide = straightGuide!!
+        )
+        assertTrue(straightHit is GuideRayResult.Hit)
+        val sOk = straightHit as GuideRayResult.Hit
+        assertEquals(4.5f, sOk.cornerPoint.x, 0.02f)
+        assertEquals(0.0f, sOk.cornerPoint.y, 0.02f)
+        assertEquals(2.5f, sOk.signedLengthMeters, 0.02f)
+    }
+
+    @Test
+    fun guide90Solver_nearParallelAimBelow20Deg_rejectsWithSpostatiMessage() {
+        // Wall 0: (0,0) -> (4,0), so 90° guide through (4,0) runs along +Z (dir = (0, 1))
+        val guide = Guide90Solver.computeGuideLine(
+            listOf(Point2D(0f, 0f), Point2D(4f, 0f)),
+            GuideMode.ORTHO_90
+        )!!
+
+        // Angles strictly below 20° relative to guide direction (0, 1) MUST be rejected
+        for (deg in listOf(0.0, 5.0, 12.0, 19.5)) {
+            val rad = deg * PI / 180.0
+            val res = Guide90Solver.intersectAimWithGuide(
+                camX = 3.5f,
+                camZ = 0.2f,
+                aimDirX = sin(rad).toFloat(),
+                aimDirZ = cos(rad).toFloat(),
+                guide = guide
+            )
+            assertTrue("Aim at $deg deg should be TooParallel, got $res", res is GuideRayResult.TooParallel)
+            assertTrue(
+                "Message must instruct user to step aside",
+                (res as GuideRayResult.TooParallel).reasonIt.lowercase().contains("spostati")
+            )
+        }
+
+        // Aim at 25° (> 20°) from (2, 0.5) toward guide x = 4 MUST succeed cleanly
+        val okRad = 25.0 * PI / 180.0
+        val okRes = Guide90Solver.intersectAimWithGuide(
+            camX = 2.0f,
+            camZ = 0.5f,
+            aimDirX = sin(okRad).toFloat(),
+            aimDirZ = cos(okRad).toFloat(),
+            guide = guide
+        )
+        assertTrue("Aim at 25 deg should succeed, got $okRes", okRes is GuideRayResult.Hit)
+
+        // Aim pointing away from the guide line (s <= 0) MUST return BehindCamera
+        val behind = Guide90Solver.intersectAimWithGuide(
+            camX = 2.0f,
+            camZ = 0.5f,
+            aimDirX = -1.0f,
+            aimDirZ = 0.5f,
+            guide = guide
+        )
+        assertTrue("Ray pointing away from guide must return BehindCamera", behind is GuideRayResult.BehindCamera)
+    }
+
+    @Test
+    fun guide90Solver_scriviMisuraAndChiudiA90_worksOnRectangleLAndU() {
+        // 1. Rectangle: 2 corners + Scrivi misura (3.00 m) -> 3rd corner -> Chiudi a 90° computes 4th corner!
+        val rectStart = listOf(Point2D(0f, 0f), Point2D(4f, 0f))
+        val rectGuide = Guide90Solver.computeGuideLine(rectStart, GuideMode.ORTHO_90)!!
+        val c2 = Guide90Solver.pointAtMeasuredLength(rectGuide, lengthMeters = 3.0f, directionSign = 1f)
+        assertNotNull(c2)
+        assertEquals(Point2D(4f, 3f), c2)
+
+        val rect3 = rectStart + c2!!
+        val closeRect = Guide90Solver.computeCloseAt90(rect3)
+        assertTrue("Rectangle should auto-close with 4th corner", closeRect is CloseAt90Result.AddCornerAndClose)
+        val rectClosed = rect3 + (closeRect as CloseAt90Result.AddCornerAndClose).missingCorner
+        assertEquals(Point2D(0f, 3f), closeRect.missingCorner)
+        assertEquals(12.0f, RoomGeometryEngine.polygonArea(rectClosed), 0.05f)
+        assertFalse(RoomGeometryEngine.hasSelfIntersection(rectClosed, closed = true))
+
+        // Direct close when all 4 corners are already placed
+        val directRect = Guide90Solver.computeCloseAt90(rectClosed)
+        assertTrue("Already-complete rectangle should DirectClose", directRect is CloseAt90Result.DirectClose)
+
+        // 2. L-shape (5 corners placed, last wall perpendicular to first wall -> auto-computes 6th corner (0, 4))
+        val l5 = listOf(
+            Point2D(0f, 0f),
+            Point2D(5f, 0f),
+            Point2D(5f, 2f),
+            Point2D(3f, 2f),
+            Point2D(3f, 4f)
+        )
+        val closeL = Guide90Solver.computeCloseAt90(l5)
+        assertTrue("L-shape should compute 6th closing corner", closeL is CloseAt90Result.AddCornerAndClose)
+        val lMissing = (closeL as CloseAt90Result.AddCornerAndClose).missingCorner
+        assertEquals(Point2D(0f, 4f), lMissing)
+        assertEquals(16.0f, RoomGeometryEngine.polygonArea(l5 + lMissing), 0.05f)
+
+        // 3. U-shape (7 corners placed, last wall perpendicular to first wall -> auto-computes 8th corner (0, 4))
+        val u7 = listOf(
+            Point2D(0f, 0f),
+            Point2D(6f, 0f),
+            Point2D(6f, 4f),
+            Point2D(4f, 4f),
+            Point2D(4f, 2f),
+            Point2D(2f, 2f),
+            Point2D(2f, 4f)
+        )
+        val closeU = Guide90Solver.computeCloseAt90(u7)
+        assertTrue("U-shape should compute 8th closing corner", closeU is CloseAt90Result.AddCornerAndClose)
+        val uMissing = (closeU as CloseAt90Result.AddCornerAndClose).missingCorner
+        assertEquals(Point2D(0f, 4f), uMissing)
+        assertEquals(20.0f, RoomGeometryEngine.polygonArea(u7 + uMissing), 0.05f)
+    }
+
+    @Test
+    fun realignAllAnchors_shiftsWholePolygonByDriftDelta() {
+        val original = listOf(
+            Point2D(0f, 0f),
+            Point2D(4f, 0f),
+            Point2D(4f, 3f)
+        )
+        val newPosCorner1 = Point2D(4.28f, -0.19f)
+        val (shifted, shiftM) = shiftCornersForRealignment(
+            corners = original,
+            cornerIndex = 1,
+            realignedCornerPos = newPosCorner1
+        )
+        assertEquals(3, shifted.size)
+        assertEquals(0.28f, shifted[0].x, 0.01f)
+        assertEquals(-0.19f, shifted[0].y, 0.01f)
+        assertEquals(4.28f, shifted[1].x, 0.01f)
+        assertEquals(-0.19f, shifted[1].y, 0.01f)
+        assertEquals(4.28f, shifted[2].x, 0.01f)
+        assertEquals(2.81f, shifted[2].y, 0.01f)
+        assertEquals(kotlin.math.hypot(0.28f, -0.19f), shiftM, 0.01f)
+        // Wall lengths must stay identical after rigid translation
+        assertEquals(4.0f, RoomGeometryEngine.distance(shifted[0], shifted[1]), 0.01f)
+        assertEquals(3.0f, RoomGeometryEngine.distance(shifted[1], shifted[2]), 0.01f)
+    }
+
+    @Test
+    fun openChainMerge_doesNotMapOpeningsAcrossNonExistentClosingEdge() {
+        val manual = listOf(Point2D(0f, 0f), Point2D(4f, 0f))
+        val doorOnWall0 = listOf(
+            Opening(
+                wallIndex = 0,
+                type = OpeningType.DOOR,
+                offsetFromStartMeters = 1.5f,
+                widthMeters = 0.9f,
+                heightMeters = 2.1f,
+                sillHeightMeters = 0f
+            )
+        )
+        // Open auto chain continuing from (4,0) -> (4,3) -> (0,3)
+        val openAuto = listOf(Point2D(4f, 0f), Point2D(4f, 3f), Point2D(0f, 3f))
+        val merged = mergeManualAndAutoCorners(
+            manualCorners = manual,
+            manualOpenings = doorOnWall0,
+            autoCorners = openAuto,
+            autoLoopClosed = false
+        )
+        assertTrue("Valid open chain should merge cleanly", merged is AutoMergeResult.Success)
+        val ok = merged as AutoMergeResult.Success
+        assertFalse("Open chain must not force closed perimeter", ok.shouldClosePerimeter)
+        assertEquals(4, ok.mergedRawCorners.size)
+        assertEquals(1, ok.remappedOpenings.size)
+        // Wall 0 in an open 4-corner chain must be within 0..2 (never closing edge 3!)
+        assertTrue(ok.remappedOpenings[0].wallIndex in 0 until ok.mergedRawCorners.lastIndex)
     }
 }

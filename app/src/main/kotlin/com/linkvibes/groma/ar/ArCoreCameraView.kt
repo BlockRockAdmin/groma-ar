@@ -48,10 +48,17 @@ import kotlin.math.acos
 import kotlin.math.hypot
 
 sealed interface ArAnchorCommand {
-    data class PlaceAtCenter(
-        val allowUnverifiedProjection: Boolean = false,
-        val allowBehindObstacle: Boolean = false,
-        val snapForcedTo90Guide: Boolean = false
+    data class PlaceAtCenter(val allowUnverifiedProjection: Boolean = false) : ArAnchorCommand
+    data class PlaceAtExactPoint(
+        val point: Point2D,
+        val floorElevationY: Float? = null,
+        val closeAfter: Boolean = false
+    ) : ArAnchorCommand
+    data class TruncateAfter(val keepUpToIndex: Int) : ArAnchorCommand
+    data class RealignAllAnchors(
+        val cornerIndex: Int,
+        val targetPoint: Point2D,
+        val targetFloorY: Float
     ) : ArAnchorCommand
     data object UndoLast : ArAnchorCommand
     data object ClearAll : ArAnchorCommand
@@ -70,18 +77,24 @@ sealed interface ArAnchorCommand {
 class ArSessionCommandBus {
     internal val queue = ConcurrentLinkedQueue<ArAnchorCommand>()
 
-    fun requestPlaceCornerAnchor(
-        allowUnverifiedProjection: Boolean = false,
-        allowBehindObstacle: Boolean = false,
-        snapForcedTo90Guide: Boolean = false
+    fun requestPlaceCornerAnchor(allowUnverifiedProjection: Boolean = false) {
+        queue.add(ArAnchorCommand.PlaceAtCenter(allowUnverifiedProjection = allowUnverifiedProjection))
+    }
+
+    fun requestPlaceExactAnchor(
+        point: Point2D,
+        floorElevationY: Float? = null,
+        closeAfter: Boolean = false
     ) {
-        queue.add(
-            ArAnchorCommand.PlaceAtCenter(
-                allowUnverifiedProjection = allowUnverifiedProjection,
-                allowBehindObstacle = allowBehindObstacle,
-                snapForcedTo90Guide = snapForcedTo90Guide
-            )
-        )
+        queue.add(ArAnchorCommand.PlaceAtExactPoint(point, floorElevationY, closeAfter))
+    }
+
+    fun requestTruncateAfter(keepUpToIndex: Int) {
+        queue.add(ArAnchorCommand.TruncateAfter(keepUpToIndex))
+    }
+
+    fun requestRealignAllAnchors(cornerIndex: Int, targetPoint: Point2D, targetFloorY: Float) {
+        queue.add(ArAnchorCommand.RealignAllAnchors(cornerIndex, targetPoint, targetFloorY))
     }
 
     fun requestUndoLastAnchor() {
@@ -122,10 +135,15 @@ private val sessionIdCounter = AtomicLong(1L)
 fun ArCoreCameraView(
     commandBus: ArSessionCommandBus,
     isPerimeterClosed: Boolean,
+    guideMode: GuideMode,
+    isRealigning: Boolean,
     onSessionStarted: (Long, Boolean, Boolean) -> Unit,
     onSessionClosed: (Long) -> Unit,
     onFrameState: (ArCoreLiveFrameState) -> Unit,
     onAnchorCornerAdded: (Point2D, Float) -> Unit,
+    onExactCornerAnchored: (Point2D, Float, Boolean) -> Unit,
+    onTruncatedAfterCorner: (Int) -> Unit,
+    onAllAnchorsRealigned: (List<Point2D>, Float, Float) -> Unit,
     onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
     onAutoCornersMerged: (List<Point2D>, List<Opening>, Float, Boolean) -> Unit,
     onAnchorPlaceRejected: (String) -> Unit,
@@ -134,10 +152,15 @@ fun ArCoreCameraView(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestIsClosed = rememberUpdatedState(isPerimeterClosed)
+    val latestGuideMode = rememberUpdatedState(guideMode)
+    val latestIsRealigning = rememberUpdatedState(isRealigning)
     val latestOnStarted = rememberUpdatedState(onSessionStarted)
     val latestOnClosed = rememberUpdatedState(onSessionClosed)
     val latestOnFrame = rememberUpdatedState(onFrameState)
     val latestOnAdded = rememberUpdatedState(onAnchorCornerAdded)
+    val latestOnExact = rememberUpdatedState(onExactCornerAnchored)
+    val latestOnTruncated = rememberUpdatedState(onTruncatedAfterCorner)
+    val latestOnRealigned = rememberUpdatedState(onAllAnchorsRealigned)
     val latestOnAutoApplied = rememberUpdatedState(onAutoCornersApplied)
     val latestOnAutoMerged = rememberUpdatedState(onAutoCornersMerged)
     val latestOnRejected = rememberUpdatedState(onAnchorPlaceRejected)
@@ -147,10 +170,15 @@ fun ArCoreCameraView(
             context = context,
             commandBus = commandBus,
             isPerimeterClosedProvider = { latestIsClosed.value },
+            guideModeProvider = { latestGuideMode.value },
+            isRealigningProvider = { latestIsRealigning.value },
             onSessionStarted = { id, depth, rawDepth -> latestOnStarted.value(id, depth, rawDepth) },
             onSessionClosed = { latestOnClosed.value(it) },
             onFrameState = { latestOnFrame.value(it) },
             onAnchorCornerAdded = { pt, elevY -> latestOnAdded.value(pt, elevY) },
+            onExactCornerAnchored = { pt, elevY, close -> latestOnExact.value(pt, elevY, close) },
+            onTruncatedAfterCorner = { idx -> latestOnTruncated.value(idx) },
+            onAllAnchorsRealigned = { pts, elevY, shiftM -> latestOnRealigned.value(pts, elevY, shiftM) },
             onAutoCornersApplied = { pts, elevY, closed -> latestOnAutoApplied.value(pts, elevY, closed) },
             onAutoCornersMerged = { pts, openings, elevY, closed -> latestOnAutoMerged.value(pts, openings, elevY, closed) },
             onAnchorPlaceRejected = { latestOnRejected.value(it) }
@@ -204,10 +232,15 @@ private class ArCoreGlController(
     private val context: Context,
     private val commandBus: ArSessionCommandBus,
     private val isPerimeterClosedProvider: () -> Boolean,
+    private val guideModeProvider: () -> GuideMode,
+    private val isRealigningProvider: () -> Boolean,
     private val onSessionStarted: (Long, Boolean, Boolean) -> Unit,
     private val onSessionClosed: (Long) -> Unit,
     private val onFrameState: (ArCoreLiveFrameState) -> Unit,
     private val onAnchorCornerAdded: (Point2D, Float) -> Unit,
+    private val onExactCornerAnchored: (Point2D, Float, Boolean) -> Unit,
+    private val onTruncatedAfterCorner: (Int) -> Unit,
+    private val onAllAnchorsRealigned: (List<Point2D>, Float, Float) -> Unit,
     private val onAutoCornersApplied: (List<Point2D>, Float, Boolean) -> Unit,
     private val onAutoCornersMerged: (List<Point2D>, List<Opening>, Float, Boolean) -> Unit,
     private val onAnchorPlaceRejected: (String) -> Unit
@@ -467,22 +500,77 @@ private class ArCoreGlController(
         }
         val autoDetection = ArAutoCornerDetector.detect(persistedVerticals, effectiveFloorY)
 
-        val hitEval = if (isTracking && viewportWidth > 0 && viewportHeight > 0) {
+        val activeGuideMode = guideModeProvider()
+        val isRealigning = isRealigningProvider()
+        val isClosedNow = isPerimeterClosedProvider()
+        val currentAnchorPts2D = synchronized(sessionLock) {
+            cornerAnchors.map { Point2D(it.pose.tx(), it.pose.tz()) }
+        }
+        val activeGuideLine: GuideLine2D? = if (
+            !isClosedNow &&
+            !isRealigning &&
+            activeGuideMode != GuideMode.FREE &&
+            currentAnchorPts2D.size >= 2 &&
+            lockedFloorY != null
+        ) {
+            Guide90Solver.computeGuideLine(currentAnchorPts2D, activeGuideMode)
+        } else {
+            null
+        }
+
+        // Point #1: When 90° / Dritto guide is active (from 3rd corner onward), compute the corner
+        // strictly in plan (x, z) along the guide line — no visible floor needed and NEVER blocked
+        // by «Il mirino punta sulla parete» so the user can aim at the visible corner above furniture!
+        val guideRayResult: GuideRayResult = if (isTracking && activeGuideLine != null) {
+            val camPose = camera.pose
+            val zAxis = camPose.zAxis
+            Guide90Solver.intersectAimWithGuide(
+                camX = camPose.tx(),
+                camZ = camPose.tz(),
+                aimDirX = -zAxis[0],
+                aimDirZ = -zAxis[2],
+                guide = activeGuideLine
+            )
+        } else {
+            GuideRayResult.Unavailable
+        }
+        val guideHitResult: RaycastHitResult? = if (guideRayResult is GuideRayResult.Hit && lockedFloorY != null) {
+            RaycastHitResult(
+                floorPoint = guideRayResult.cornerPoint,
+                floorElevationY = lockedFloorY,
+                distanceMeters = guideRayResult.cameraDistanceMeters,
+                planeTypeLabel = "Guida ${activeGuideMode.labelIt}",
+                isProjectedContinuity = false,
+                requiresConfirmation = false
+            )
+        } else {
+            null
+        }
+        val guideSignedLength: Float? = (guideRayResult as? GuideRayResult.Hit)?.signedLengthMeters
+        val guideWarning: String? = when (guideRayResult) {
+            is GuideRayResult.TooParallel -> guideRayResult.reasonIt
+            is GuideRayResult.BehindCamera -> guideRayResult.reasonIt
+            else -> null
+        }
+
+        val hitEval = if (isTracking && viewportWidth > 0 && viewportHeight > 0 && activeGuideLine == null) {
             ArCoreHitTester.hitTestArCore(
                 frame = frame,
                 screenX = viewportWidth * 0.5f,
                 screenY = viewportHeight * 0.5f,
-                lockedFloorY = lockedFloorY,
+                // During realignment after a tracking drift, accept the live tracked floor height
+                // so RealignAllAnchors can re-anchor every corner to the new floor elevation.
+                lockedFloorY = if (isRealigning) null else lockedFloorY,
                 lowestTrackedPlaneY = lowestTrackedY
             )
         } else {
             ArHitEvaluation.NoFloorHit
         }
 
-        // Gyro-gated floor continuity projection (NEVER used for corner #1, rejects any ray that
-        // hits a vertical wall plane before reaching the floor, and requires user confirmation
-        // when no known wall bounds the ray direction).
+        // FloorRayProjector only runs when NOT using the 90°/Dritto guide (i.e. Libero or Realign,
+        // NEVER for corner #1, rejects walls before floor, and asks confirmation when no known wall).
         val projectionResult: FloorRayProjectionResult = if (
+            activeGuideLine == null &&
             isTracking &&
             hitEval is ArHitEvaluation.NoFloorHit &&
             motion.allowOccludedFloorProjection &&
@@ -536,10 +624,156 @@ private class ArCoreGlController(
                         }
                     }
                 }
+                is ArAnchorCommand.TruncateAfter -> {
+                    var ok = false
+                    synchronized(sessionLock) {
+                        if (cmd.keepUpToIndex in cornerAnchors.indices) {
+                            while (cornerAnchors.size > cmd.keepUpToIndex + 1) {
+                                val removed = cornerAnchors.removeAt(cornerAnchors.lastIndex)
+                                runCatching { removed.detach() }
+                            }
+                            ok = true
+                        }
+                    }
+                    if (ok) {
+                        mainHandler.post { onTruncatedAfterCorner(cmd.keepUpToIndex) }
+                    }
+                }
+                is ArAnchorCommand.RealignAllAnchors -> {
+                    if (!isTracking) {
+                        mainHandler.post {
+                            onAnchorPlaceRejected("Tracciamento ARCore non attivo: riprova tra un attimo.")
+                        }
+                    } else {
+                        val shiftedAnchors = mutableListOf<Anchor>()
+                        val shiftedPoints = mutableListOf<Point2D>()
+                        var shiftMeters = 0f
+                        var failed = false
+                        synchronized(sessionLock) {
+                            if (session === activeSession && isResumed && cmd.cornerIndex in cornerAnchors.indices) {
+                                val oldPoses = cornerAnchors.map { it.pose }
+                                val refPose = oldPoses[cmd.cornerIndex]
+                                val dx = cmd.targetPoint.x - refPose.tx()
+                                val dz = cmd.targetPoint.y - refPose.tz()
+                                shiftMeters = hypot(dx, dz)
+                                for (p in oldPoses) {
+                                    val anchor = runCatching {
+                                        activeSession.createAnchor(
+                                            Pose.makeTranslation(p.tx() + dx, cmd.targetFloorY, p.tz() + dz)
+                                        )
+                                    }.getOrNull()
+                                    if (anchor == null) {
+                                        failed = true
+                                        break
+                                    }
+                                    shiftedAnchors.add(anchor)
+                                    shiftedPoints.add(Point2D(anchor.pose.tx(), anchor.pose.tz()))
+                                }
+                                if (!failed && shiftedAnchors.size == oldPoses.size) {
+                                    detachAllAnchorsLocked()
+                                    cornerAnchors.addAll(shiftedAnchors)
+                                    lastLockedFloorY = cmd.targetFloorY
+                                } else {
+                                    for (a in shiftedAnchors) runCatching { a.detach() }
+                                }
+                            } else {
+                                failed = true
+                            }
+                        }
+                        if (!failed && shiftedPoints.isNotEmpty()) {
+                            mainHandler.post {
+                                onAllAnchorsRealigned(shiftedPoints, cmd.targetFloorY, shiftMeters)
+                            }
+                        } else {
+                            mainHandler.post {
+                                onAnchorPlaceRejected("Impossibile riallineare gli ancoraggi in questo frame: riprova.")
+                            }
+                        }
+                    }
+                }
+                is ArAnchorCommand.PlaceAtExactPoint -> {
+                    val targetY = cmd.floorElevationY ?: lockedFloorY ?: effectiveFloorY
+                    if (!isTracking || targetY == null) {
+                        mainHandler.post {
+                            onAnchorPlaceRejected("Tracciamento ARCore non attivo o pavimento non bloccato.")
+                        }
+                    } else {
+                        val created = synchronized(sessionLock) {
+                            if (session === activeSession && isResumed) {
+                                runCatching {
+                                    activeSession.createAnchor(
+                                        Pose.makeTranslation(cmd.point.x, targetY, cmd.point.y)
+                                    )
+                                }.getOrNull()?.also { anchor ->
+                                    cornerAnchors.add(anchor)
+                                    if (cornerAnchors.size == 1) {
+                                        lastLockedFloorY = anchor.pose.ty()
+                                    }
+                                }
+                            } else {
+                                null
+                            }
+                        }
+                        if (created != null) {
+                            val p = created.pose
+                            val pt = Point2D(p.tx(), p.tz())
+                            val y = p.ty()
+                            mainHandler.post { onExactCornerAnchored(pt, y, cmd.closeAfter) }
+                        } else {
+                            mainHandler.post {
+                                onAnchorPlaceRejected("Impossibile fissare l'ancoraggio in questo frame: riprova.")
+                            }
+                        }
+                    }
+                }
                 is ArAnchorCommand.PlaceAtCenter -> {
                     if (motion.state == MotionStabilityState.ABRUPT_JERK) {
                         mainHandler.post {
                             onAnchorPlaceRejected("Movimento brusco: rallenta un attimo per riallineare ARCore.")
+                        }
+                    } else if (activeGuideLine != null) {
+                        when (guideRayResult) {
+                            is GuideRayResult.Hit -> {
+                                val targetY = lockedFloorY ?: effectiveFloorY
+                                val created = if (targetY != null) {
+                                    synchronized(sessionLock) {
+                                        if (session === activeSession && isResumed) {
+                                            runCatching {
+                                                activeSession.createAnchor(
+                                                    Pose.makeTranslation(
+                                                        guideRayResult.cornerPoint.x,
+                                                        targetY,
+                                                        guideRayResult.cornerPoint.y
+                                                    )
+                                                )
+                                            }.getOrNull()?.also { cornerAnchors.add(it) }
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                } else {
+                                    null
+                                }
+                                if (created != null) {
+                                    val p = created.pose
+                                    mainHandler.post { onAnchorCornerAdded(Point2D(p.tx(), p.tz()), p.ty()) }
+                                } else {
+                                    mainHandler.post {
+                                        onAnchorPlaceRejected("Impossibile ancorare il punto sulla guida: riprova.")
+                                    }
+                                }
+                            }
+                            is GuideRayResult.TooParallel -> {
+                                mainHandler.post { onAnchorPlaceRejected(guideRayResult.reasonIt) }
+                            }
+                            is GuideRayResult.BehindCamera -> {
+                                mainHandler.post { onAnchorPlaceRejected(guideRayResult.reasonIt) }
+                            }
+                            GuideRayResult.Unavailable -> {
+                                mainHandler.post {
+                                    onAnchorPlaceRejected("Inquadra lo spigolo lungo la guida 90°.")
+                                }
+                            }
                         }
                     } else {
                         when (hitEval) {
@@ -568,51 +802,7 @@ private class ArCoreGlController(
                             ArHitEvaluation.NoFloorHit -> {
                                 when (projectionResult) {
                                     is FloorRayProjectionResult.BlockedByWall -> {
-                                        val forced = projectionResult.forcedFloorCandidate
-                                        if (cmd.allowBehindObstacle && forced != null) {
-                                            val created = synchronized(sessionLock) {
-                                                if (session === activeSession && isResumed && cornerAnchors.isNotEmpty()) {
-                                                    val existingPts = cornerAnchors.map { Point2D(it.pose.tx(), it.pose.tz()) }
-                                                    val targetPt = if (cmd.snapForcedTo90Guide && existingPts.size >= 2) {
-                                                        RoomGeometryEngine.snapCorner(
-                                                            candidate = forced.floorPoint,
-                                                            existingCorners = existingPts,
-                                                            snapEnabled = true,
-                                                            angleToleranceDeg = 45f,
-                                                            closeSnapMeters = 0f,
-                                                            relativeToFirstWall = true
-                                                        ).point
-                                                    } else {
-                                                        forced.floorPoint
-                                                    }
-                                                    runCatching {
-                                                        activeSession.createAnchor(
-                                                            Pose.makeTranslation(
-                                                                targetPt.x,
-                                                                forced.floorElevationY,
-                                                                targetPt.y
-                                                            )
-                                                        )
-                                                    }.getOrNull()?.also { anchor ->
-                                                        cornerAnchors.add(anchor)
-                                                    }
-                                                } else {
-                                                    null
-                                                }
-                                            }
-                                            if (created != null) {
-                                                val pose = created.pose
-                                                val pt = Point2D(pose.tx(), pose.tz())
-                                                val y = pose.ty()
-                                                mainHandler.post { onAnchorCornerAdded(pt, y) }
-                                            } else {
-                                                mainHandler.post {
-                                                    onAnchorPlaceRejected("Impossibile forzare l'angolo in questo frame: riprova.")
-                                                }
-                                            }
-                                        } else {
-                                            mainHandler.post { onAnchorPlaceRejected(projectionResult.reasonIt) }
-                                        }
+                                        mainHandler.post { onAnchorPlaceRejected(projectionResult.reasonIt) }
                                     }
                                     is FloorRayProjectionResult.Projected -> {
                                         if (projectionResult.requiresUserConfirmation && !cmd.allowUnverifiedProjection) {
@@ -795,7 +985,7 @@ private class ArCoreGlController(
         lastUiDispatchMs = nowMs
 
         val directFloorHit = (hitEval as? ArHitEvaluation.FloorHit)?.match?.measurement
-        val effectiveHit = directFloorHit ?: continuityFloorHit
+        val effectiveHit = guideHitResult ?: directFloorHit ?: continuityFloorHit
         val elevationWarning = (hitEval as? ArHitEvaluation.RejectedElevation)?.reasonIt
         val depthSamples = if (isTracking) ArCoreHitTester.readRealDepthSamples(frame) else 0
 
@@ -804,9 +994,11 @@ private class ArCoreGlController(
 
         val hint = when {
             motion.guidanceIt != null -> motion.guidanceIt
+            guideWarning != null -> guideWarning
             elevationWarning != null -> elevationWarning
             wallBlockedWarning != null -> wallBlockedWarning
             bridgingPause -> "Continuità giroscopio — muoviti piano verso una parete o il pavimento"
+            guideHitResult != null -> "Guida ${activeGuideMode.labelIt} · mira lo spigolo sopra i mobili"
             autoDetection.isClosedLoop && autoDetection.corners.size >= 3 ->
                 "${autoDetection.corners.size} angoli rilevati dalle pareti — tocca Conferma o fissa a mano"
             autoDetection.corners.isNotEmpty() ->
@@ -832,13 +1024,16 @@ private class ArCoreGlController(
         val projectedCorners = mutableListOf<ProjectedCorner2D>()
         val projectedPinnedSegments = mutableListOf<ProjectedSegment2D>()
         val projectedGuide90Rays = mutableListOf<ProjectedSegment2D>()
+        var projectedGuideTarget: ProjectedCorner2D? = null
+        var projectedGuideVerticalEdge: ProjectedSegment2D? = null
         synchronized(sessionLock) {
             if (cornerAnchors.isNotEmpty()) {
                 val anchorPoses = cornerAnchors.map { it.pose }
-                for (p in anchorPoses) {
+                anchorPoses.forEachIndexed { idx, p ->
                     updatedAnchorCorners.add(Point2D(p.tx(), p.tz()))
                     if (canProject) {
-                        projectPointToScreen(p.tx(), p.ty(), p.tz())?.let { projectedCorners.add(it) }
+                        projectPointToScreen(p.tx(), p.ty(), p.tz())
+                            ?.let { projectedCorners.add(it.copy(cornerIndex = idx)) }
                     }
                 }
                 val closed = isPerimeterClosedProvider()
@@ -851,43 +1046,27 @@ private class ArCoreGlController(
                             ?.let { projectedPinnedSegments.add(it) }
                     }
 
-                    // Project 3D 90-degree visual laser guide rails on the floor plane relative to
-                    // the 1st wall (anchor[0] -> anchor[1]) so the user always sees straight 90°
-                    // alignment even across cabinets, washing machines, or corner obstacles.
-                    if (!closed && effectiveFloorY != null) {
-                        val p0 = anchorPoses[0]
-                        val p1 = anchorPoses[1]
-                        val fx = p1.tx() - p0.tx()
-                        val fz = p1.tz() - p0.tz()
-                        val fLen = hypot(fx, fz)
-                        if (fLen >= 0.08f) {
-                            val ux = fx / fLen
-                            val uz = fz / fLen
-                            val vx = -uz
-                            val vz = ux
-                            val last = anchorPoses.last()
-                            val rayLen = 4.5f
-                            val dirs = arrayOf(
-                                floatArrayOf(ux, uz),
-                                floatArrayOf(-ux, -uz),
-                                floatArrayOf(vx, vz),
-                                floatArrayOf(-vx, -vz)
+                    // Project the active guide line (90° or Dritto) on the locked floor plane,
+                    // plus a 2.2 m vertical plumb laser line rising from the live guide target corner
+                    // so the user aligns it directly against the visible wall edge above furniture!
+                    if (!closed && activeGuideLine != null && lockedFloorY != null) {
+                        val raySpan = 6.5f
+                        projectSegmentToScreen(
+                            activeGuideLine.origin.x - activeGuideLine.dirX * raySpan,
+                            lockedFloorY,
+                            activeGuideLine.origin.y - activeGuideLine.dirZ * raySpan,
+                            activeGuideLine.origin.x + activeGuideLine.dirX * raySpan,
+                            lockedFloorY,
+                            activeGuideLine.origin.y + activeGuideLine.dirZ * raySpan
+                        )?.let { projectedGuide90Rays.add(it) }
+
+                        if (guideRayResult is GuideRayResult.Hit) {
+                            val pt = guideRayResult.cornerPoint
+                            projectedGuideTarget = projectPointToScreen(pt.x, lockedFloorY, pt.y)
+                            projectedGuideVerticalEdge = projectSegmentToScreen(
+                                pt.x, lockedFloorY, pt.y,
+                                pt.x, lockedFloorY + 2.20f, pt.y
                             )
-                            for (d in dirs) {
-                                projectSegmentToScreen(
-                                    last.tx(), effectiveFloorY, last.tz(),
-                                    last.tx() + d[0] * rayLen, effectiveFloorY, last.tz() + d[1] * rayLen
-                                )?.let { projectedGuide90Rays.add(it) }
-                            }
-                            // Also project orthogonal guides from corner #0 when >= 3 corners placed
-                            if (anchorPoses.size >= 3) {
-                                for (d in dirs) {
-                                    projectSegmentToScreen(
-                                        p0.tx(), effectiveFloorY, p0.tz(),
-                                        p0.tx() + d[0] * rayLen, effectiveFloorY, p0.tz() + d[1] * rayLen
-                                    )?.let { projectedGuide90Rays.add(it) }
-                                }
-                            }
                         }
                     }
                 }
@@ -921,6 +1100,9 @@ private class ArCoreGlController(
                 blockedObstacleCandidate = blockedObstacleCandidate,
                 elevationWarningIt = elevationWarning,
                 wallBlockedWarningIt = wallBlockedWarning,
+                guideHit = guideHitResult,
+                guideSignedLengthMeters = guideSignedLength,
+                guideWarningIt = guideWarning,
                 motionStability = motion.state,
                 motionGuidanceIt = motion.guidanceIt,
                 realDepthSamples = depthSamples,
@@ -928,6 +1110,8 @@ private class ArCoreGlController(
                 projectedCorners = projectedCorners,
                 projectedPinnedSegments = projectedPinnedSegments,
                 projectedGuide90Rays = projectedGuide90Rays,
+                projectedGuideVerticalEdge = projectedGuideVerticalEdge,
+                projectedGuideTarget = projectedGuideTarget,
                 autoDetectedCorners = autoDetection.corners,
                 autoLoopClosed = autoDetection.isClosedLoop,
                 projectedAutoWalls = projectedAutoWalls,

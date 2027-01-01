@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CenterFocusWeak
@@ -95,10 +96,13 @@ fun FloorPlan2DScreen(
     onSetWholeHouse: (Boolean) -> Unit,
     onSelectRoom: (String) -> Unit,
     onUpdateWallLength: (String, Int, Float) -> Unit,
+    onBeginRoomEdit: (String) -> Unit,
     onMoveRoomCorner: (String, Int, Point2D, Boolean) -> Boolean,
+    onMoveRoomWallParallel: (String, Int, Point2D) -> Boolean,
     onRemoveRoomCorner: (String, Int) -> Unit,
     onInsertCornerOnWall: (String, Int) -> Unit,
     onSquareUpRoom: (String) -> Unit,
+    onUndoRoomEdit: (String) -> Unit,
     onAddOpening: (String, Int, OpeningType) -> Unit,
     onOpenExport: () -> Unit
 ) {
@@ -121,6 +125,7 @@ fun FloorPlan2DScreen(
     var snapCornersOnDrag by remember { mutableStateOf(true) }
     var selectedCornerIdx by remember(state.selectedRoomId) { mutableIntStateOf(0) }
     var draggingCornerIdx by remember { mutableIntStateOf(-1) }
+    var draggingWallIdx by remember { mutableIntStateOf(-1) }
     var frozenDragBounds by remember { mutableStateOf<Bounds2D?>(null) }
 
     val smoothZoom by animateFloatAsState(
@@ -201,13 +206,13 @@ fun FloorPlan2DScreen(
                         ) {
                             Icon(
                                 if (editCornersMode) Icons.Outlined.Check else Icons.Outlined.Edit,
-                                contentDescription = "Modifica angoli",
+                                contentDescription = "Modifica planimetria",
                                 tint = if (editCornersMode) palette.onPrimaryAccent else palette.inkPrimary,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = if (editCornersMode) "Fine" else "Angoli",
+                                text = if (editCornersMode) "Fine" else "Modifica",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (editCornersMode) palette.onPrimaryAccent else palette.inkPrimary,
                                 fontWeight = FontWeight.SemiBold
@@ -299,8 +304,10 @@ fun FloorPlan2DScreen(
                         if (editCornersMode) {
                             var activeDragScale = 1f
                             var activeDragWorld = Point2D(0f, 0f)
+                            var hasPushedUndoSnapshot = false
                             detectDragGestures(
                                 onDragStart = { startOffset ->
+                                    hasPushedUndoSnapshot = false
                                     val room = latestSelectedRoom ?: return@detectDragGestures
                                     val currentRooms = latestRooms
                                     if (currentRooms.isEmpty()) return@detectDragGestures
@@ -315,40 +322,82 @@ fun FloorPlan2DScreen(
                                     val oy = size.height * 0.5f - bounds.centerY * scale + latestPan.y
 
                                     val wc = RoomGeometryEngine.worldCorners(room)
-                                    var bestIdx = -1
-                                    var bestDist = 72f // generous touch radius for grabbing corners
+                                    var bestCornerIdx = -1
+                                    var bestCornerDist = 64f // generous touch radius for corners
                                     wc.forEachIndexed { idx, pt ->
                                         val px = Offset(ox + pt.x * scale, oy + pt.y * scale)
                                         val d = (px - startOffset).getDistance()
-                                        if (d < bestDist) {
-                                            bestDist = d
-                                            bestIdx = idx
+                                        if (d < bestCornerDist) {
+                                            bestCornerDist = d
+                                            bestCornerIdx = idx
                                         }
                                     }
-                                    if (bestIdx >= 0) {
-                                        draggingCornerIdx = bestIdx
-                                        selectedCornerIdx = bestIdx
+                                    if (bestCornerIdx >= 0) {
+                                        draggingCornerIdx = bestCornerIdx
+                                        draggingWallIdx = -1
+                                        selectedCornerIdx = bestCornerIdx
                                         frozenDragBounds = bounds
                                         activeDragScale = scale
-                                        activeDragWorld = wc[bestIdx]
+                                        activeDragWorld = wc[bestCornerIdx]
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     } else {
-                                        draggingCornerIdx = -1
-                                        frozenDragBounds = null
+                                        // Otherwise check if user grabbed a wall segment for parallel dragging
+                                        var bestWallIdx = -1
+                                        var bestWallDist = 44f
+                                        for (i in wc.indices) {
+                                            val pA = Offset(ox + wc[i].x * scale, oy + wc[i].y * scale)
+                                            val pB = Offset(
+                                                ox + wc[(i + 1) % wc.size].x * scale,
+                                                oy + wc[(i + 1) % wc.size].y * scale
+                                            )
+                                            val d = distancePointToSegmentPx(startOffset, pA, pB)
+                                            if (d < bestWallDist) {
+                                                bestWallDist = d
+                                                bestWallIdx = i
+                                            }
+                                        }
+                                        if (bestWallIdx >= 0) {
+                                            draggingCornerIdx = -1
+                                            draggingWallIdx = bestWallIdx
+                                            selectedWallIdx = bestWallIdx
+                                            frozenDragBounds = bounds
+                                            activeDragScale = scale
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        } else {
+                                            draggingCornerIdx = -1
+                                            draggingWallIdx = -1
+                                            frozenDragBounds = null
+                                        }
                                     }
                                 },
                                 onDrag = { change, dragAmount ->
-                                    val idx = draggingCornerIdx
+                                    val cIdx = draggingCornerIdx
+                                    val wIdx = draggingWallIdx
                                     val room = latestSelectedRoom
-                                    if (idx >= 0 && room != null) {
+                                    if (cIdx >= 0 && room != null) {
                                         change.consume()
+                                        if (!hasPushedUndoSnapshot) {
+                                            onBeginRoomEdit(room.id)
+                                            hasPushedUndoSnapshot = true
+                                        }
                                         val nextWorld = Point2D(
                                             activeDragWorld.x + dragAmount.x / activeDragScale,
                                             activeDragWorld.y + dragAmount.y / activeDragScale
                                         )
-                                        if (onMoveRoomCorner(room.id, idx, nextWorld, latestSnapOnDrag)) {
+                                        if (onMoveRoomCorner(room.id, cIdx, nextWorld, latestSnapOnDrag)) {
                                             activeDragWorld = nextWorld
                                         }
+                                    } else if (wIdx >= 0 && room != null) {
+                                        change.consume()
+                                        if (!hasPushedUndoSnapshot) {
+                                            onBeginRoomEdit(room.id)
+                                            hasPushedUndoSnapshot = true
+                                        }
+                                        val deltaWorld = Point2D(
+                                            dragAmount.x / activeDragScale,
+                                            dragAmount.y / activeDragScale
+                                        )
+                                        onMoveRoomWallParallel(room.id, wIdx, deltaWorld)
                                     } else {
                                         targetPanX += dragAmount.x
                                         targetPanY += dragAmount.y
@@ -356,11 +405,15 @@ fun FloorPlan2DScreen(
                                 },
                                 onDragEnd = {
                                     draggingCornerIdx = -1
+                                    draggingWallIdx = -1
                                     frozenDragBounds = null
+                                    hasPushedUndoSnapshot = false
                                 },
                                 onDragCancel = {
                                     draggingCornerIdx = -1
+                                    draggingWallIdx = -1
                                     frozenDragBounds = null
+                                    hasPushedUndoSnapshot = false
                                 }
                             )
                         } else {
@@ -375,10 +428,15 @@ fun FloorPlan2DScreen(
                 ArchitecturalPaperCanvas(
                     rooms = roomsToShow,
                     highlightedRoomId = state.selectedRoom?.id,
-                    highlightedWallIndex = if (!state.showWholeHouseIn2D && !editCornersMode) selectedWallIdx else -1,
+                    highlightedWallIndex = when {
+                        state.showWholeHouseIn2D -> -1
+                        editCornersMode -> draggingWallIdx
+                        else -> selectedWallIdx
+                    },
                     editCornersMode = editCornersMode && !state.showWholeHouseIn2D,
                     selectedCornerIndex = selectedCornerIdx,
                     draggingCornerIndex = draggingCornerIdx,
+                    draggingWallIndex = draggingWallIdx,
                     frozenBounds = frozenDragBounds,
                     unitSystem = state.unitSystem,
                     zoom = smoothZoom * (0.90f + revealScale * 0.10f),
@@ -412,11 +470,12 @@ fun FloorPlan2DScreen(
             }
         }
 
-        // Bottom Card: Interactive Corner Editor OR Wall Precision Calibration
+        // Bottom Card: Interactive Plan Editor (Modifica) OR Wall Precision Calibration
         val activeRoom = state.selectedRoom
         if (activeRoom != null && activeRoom.corners.size >= 3 && editCornersMode) {
             val metrics = remember(activeRoom) { RoomGeometryEngine.computeRoomMetrics(activeRoom) }
             val safeCornerIdx = selectedCornerIdx.coerceIn(0, activeRoom.corners.lastIndex)
+            val canUndo = state.canUndoRoomEdit(activeRoom.id)
 
             Surface(
                 modifier = Modifier
@@ -436,41 +495,70 @@ fun FloorPlan2DScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Trascina gli angoli · ${RoomGeometryEngine.formatArea(metrics.floorAreaSqm, state.unitSystem)}",
+                                text = "Modifica · ${RoomGeometryEngine.formatArea(metrics.floorAreaSqm, state.unitSystem)}",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = palette.inkPrimary,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Sposta un vertice col dito o squadra la stanza a 90°",
+                                text = "Trascina una parete (resta parallela) o un angolo",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.inkSecondary
                             )
                         }
-                        Surface(
-                            modifier = Modifier.springBounce(onClick = { snapCornersOnDrag = !snapCornersOnDrag }),
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (snapCornersOnDrag) palette.surfaceTinted else palette.canvasBg,
-                            border = BorderStroke(0.8.dp, if (snapCornersOnDrag) palette.spatialBlue else palette.hairline)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                modifier = Modifier.then(
+                                    if (canUndo) Modifier.springBounce(onClick = { onUndoRoomEdit(activeRoom.id) }) else Modifier
+                                ),
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (canUndo) palette.canvasBg else palette.canvasBg.copy(alpha = 0.5f),
+                                border = BorderStroke(0.8.dp, if (canUndo) palette.inkSecondary.copy(alpha = 0.4f) else palette.hairline)
                             ) {
-                                Icon(
-                                    Icons.Outlined.GridOn,
-                                    contentDescription = null,
-                                    tint = if (snapCornersOnDrag) palette.spatialBlue else palette.inkSecondary,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "Snap 90°",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (snapCornersOnDrag) palette.spatialBlue else palette.inkSecondary
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.Undo,
+                                        contentDescription = "Annulla",
+                                        tint = if (canUndo) palette.inkPrimary else palette.inkSecondary.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = "Annulla",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (canUndo) palette.inkPrimary else palette.inkSecondary.copy(alpha = 0.35f),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Surface(
+                                modifier = Modifier.springBounce(onClick = { snapCornersOnDrag = !snapCornersOnDrag }),
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (snapCornersOnDrag) palette.surfaceTinted else palette.canvasBg,
+                                border = BorderStroke(0.8.dp, if (snapCornersOnDrag) palette.spatialBlue else palette.hairline)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.GridOn,
+                                        contentDescription = null,
+                                        tint = if (snapCornersOnDrag) palette.spatialBlue else palette.inkSecondary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = "90°",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (snapCornersOnDrag) palette.spatialBlue else palette.inkSecondary
+                                    )
+                                }
                             }
                         }
                     }
@@ -503,7 +591,7 @@ fun FloorPlan2DScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
-                            modifier = Modifier.weight(1f).springBounce(onClick = { onSquareUpRoom(activeRoom.id) }),
+                            modifier = Modifier.weight(1.25f).springBounce(onClick = { onSquareUpRoom(activeRoom.id) }),
                             shape = RoundedCornerShape(14.dp),
                             color = palette.surfaceTinted
                         ) {
@@ -514,22 +602,22 @@ fun FloorPlan2DScreen(
                             ) {
                                 Icon(Icons.Outlined.AutoFixHigh, contentDescription = null, tint = palette.spatialBlue, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("Squadra 90°", style = MaterialTheme.typography.labelSmall, color = palette.spatialBlue, fontWeight = FontWeight.Bold)
+                                Text("Raddrizza a 90°", style = MaterialTheme.typography.labelSmall, color = palette.spatialBlue, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                         }
                         Surface(
-                            modifier = Modifier.weight(1f).springBounce(onClick = { onInsertCornerOnWall(activeRoom.id, safeCornerIdx) }),
+                            modifier = Modifier.weight(0.95f).springBounce(onClick = { onInsertCornerOnWall(activeRoom.id, safeCornerIdx) }),
                             shape = RoundedCornerShape(14.dp),
                             color = palette.canvasBg
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 9.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Outlined.Add, contentDescription = null, tint = palette.inkPrimary, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("+ Angolo", style = MaterialTheme.typography.labelSmall, color = palette.inkPrimary, fontWeight = FontWeight.SemiBold)
+                                Text("+ Angolo", style = MaterialTheme.typography.labelSmall, color = palette.inkPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
                         Surface(
@@ -567,6 +655,7 @@ fun FloorPlan2DScreen(
             val metrics = remember(activeRoom) { RoomGeometryEngine.computeRoomMetrics(activeRoom) }
             val safeWallIdx = selectedWallIdx.coerceIn(0, metrics.wallLengths.lastIndex.coerceAtLeast(0))
             val currentLen = metrics.wallLengths.getOrElse(safeWallIdx) { 3.0f }
+            val canUndo = state.canUndoRoomEdit(activeRoom.id)
 
             Surface(
                 modifier = Modifier
@@ -591,11 +680,28 @@ fun FloorPlan2DScreen(
                             style = MaterialTheme.typography.titleMedium,
                             color = palette.inkPrimary
                         )
-                        Text(
-                            text = "Calibrazione",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.spatialBlue
-                        )
+                        if (canUndo) {
+                            Surface(
+                                modifier = Modifier.springBounce(onClick = { onUndoRoomEdit(activeRoom.id) }),
+                                shape = RoundedCornerShape(999.dp),
+                                color = palette.canvasBg
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "Annulla", tint = palette.inkPrimary, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Annulla", style = MaterialTheme.typography.labelSmall, color = palette.inkPrimary)
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Calibrazione",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.spatialBlue
+                            )
+                        }
                     }
 
                     Row(
@@ -732,6 +838,7 @@ private fun ArchitecturalPaperCanvas(
     editCornersMode: Boolean,
     selectedCornerIndex: Int,
     draggingCornerIndex: Int,
+    draggingWallIndex: Int,
     frozenBounds: Bounds2D?,
     unitSystem: UnitSystem,
     zoom: Float,
@@ -861,16 +968,35 @@ private fun ArchitecturalPaperCanvas(
                 )
             }
 
-            // Crisp Thick Architectural Walls
+            // Crisp Thick Architectural Walls (highlights dragged wall in emerald during parallel move!)
             for (i in wc.indices) {
                 val pA = worldToPx(wc[i])
                 val pB = worldToPx(wc[(i + 1) % wc.size])
+                val isDraggingThisWall = editCornersMode && isHighlighted && i == draggingWallIndex
                 val wallHighlight = isHighlighted && i == highlightedWallIndex
+                val wallColor = when {
+                    isDraggingThisWall -> Color(0xFF22C55E)
+                    wallHighlight -> palette.spatialBlue
+                    else -> palette.blueprintWall
+                }
+                if (isDraggingThisWall) {
+                    drawLine(
+                        color = Color(0xFF22C55E).copy(alpha = 0.25f),
+                        start = pA,
+                        end = pB,
+                        strokeWidth = 22f,
+                        cap = StrokeCap.Round
+                    )
+                }
                 drawLine(
-                    color = if (wallHighlight) palette.spatialBlue else palette.blueprintWall,
+                    color = wallColor,
                     start = pA,
                     end = pB,
-                    strokeWidth = if (wallHighlight) 11.5f else 8.5f,
+                    strokeWidth = when {
+                        isDraggingThisWall -> 13f
+                        wallHighlight -> 11.5f
+                        else -> 8.5f
+                    },
                     cap = StrokeCap.Round
                 )
             }
@@ -1153,4 +1279,14 @@ private fun DrawScope.drawCadFurnitureSymbol(
             drawLine(stroke.copy(alpha = 0.5f), Offset(tl.x + wPx, tl.y), Offset(tl.x, tl.y + hPx), 1.2f)
         }
     }
+}
+
+private fun distancePointToSegmentPx(p: Offset, a: Offset, b: Offset): Float {
+    val vx = b.x - a.x
+    val vy = b.y - a.y
+    val lenSq = vx * vx + vy * vy
+    if (lenSq < 1e-4f) return (p - a).getDistance()
+    val t = (((p.x - a.x) * vx + (p.y - a.y) * vy) / lenSq).coerceIn(0f, 1f)
+    val proj = Offset(a.x + t * vx, a.y + t * vy)
+    return (p - proj).getDistance()
 }
