@@ -48,6 +48,53 @@ enum class ScannerMode(val labelIt: String) {
     MANUAL("Disegno Manuale")
 }
 
+data class ScannerModeResolution(
+    val mode: ScannerMode,
+    val snap90Enabled: Boolean,
+    val resolvedInitialMode: Boolean
+)
+
+/**
+ * Pure policy for updating scanner mode on ARCore capability probe / ON_RESUME refresh:
+ * - Never overrides a mode explicitly chosen by the user (`userSelectedMode == true`), e.g. when
+ *   returning from Photo Picker / OpenDocument in Manual Drawing with 0 corners placed.
+ * - Auto-selects initial mode (ARCORE if READY, else MANUAL) ONLY once on initial startup probe
+ *   (`!hasResolvedInitialMode && !userSelectedMode && !hasCorners`).
+ * - Falls back from ARCORE to MANUAL if ARCore is no longer READY.
+ */
+fun resolveScannerModeOnCapabilitiesRefresh(
+    currentMode: ScannerMode,
+    currentSnap90: Boolean,
+    hasCorners: Boolean,
+    userSelectedMode: Boolean,
+    hasResolvedInitialMode: Boolean,
+    arCoreStatus: ArCoreSupportStatus
+): ScannerModeResolution {
+    if (arCoreStatus == ArCoreSupportStatus.CHECKING) {
+        return ScannerModeResolution(currentMode, currentSnap90, hasResolvedInitialMode)
+    }
+    if (currentMode == ScannerMode.ARCORE && arCoreStatus != ArCoreSupportStatus.READY) {
+        return ScannerModeResolution(
+            mode = ScannerMode.MANUAL,
+            snap90Enabled = if (hasCorners) currentSnap90 else true,
+            resolvedInitialMode = true
+        )
+    }
+    if (!hasResolvedInitialMode && !userSelectedMode && !hasCorners) {
+        val initialMode = if (arCoreStatus == ArCoreSupportStatus.READY) ScannerMode.ARCORE else ScannerMode.MANUAL
+        return ScannerModeResolution(
+            mode = initialMode,
+            snap90Enabled = initialMode == ScannerMode.MANUAL,
+            resolvedInitialMode = true
+        )
+    }
+    return ScannerModeResolution(
+        mode = currentMode,
+        snap90Enabled = currentSnap90,
+        resolvedInitialMode = true
+    )
+}
+
 data class FloorPlanOverlayState(
     val reference: FloorPlanReference,
     val visible: Boolean = true,
@@ -93,7 +140,9 @@ data class RoomScanUiState(
     val showExportSheet: Boolean = false,
     val lastExportResult: ExportResult? = null,
     val statusBanner: String? = null,
-    val roomEditHistory: Map<String, List<RoomModel>> = emptyMap()
+    val roomEditHistory: Map<String, List<RoomModel>> = emptyMap(),
+    val hasResolvedInitialMode: Boolean = false,
+    val hasUserSelectedMode: Boolean = false
 ) {
     val activeProject: HouseProject?
         get() = projects.firstOrNull { it.id == activeProjectId } ?: projects.firstOrNull()
@@ -148,18 +197,14 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         capabilitiesJob = viewModelScope.launch(Dispatchers.Default) {
             val caps = ArHardwareProbe.inspectAsync(getApplication())
             _uiState.update { state ->
-                val nextMode = when {
-                    state.scan.corners.isNotEmpty() -> state.scan.mode
-                    caps.arCoreStatus == ArCoreSupportStatus.READY -> ScannerMode.ARCORE
-                    caps.arCoreStatus == ArCoreSupportStatus.CHECKING -> state.scan.mode
-                    else -> ScannerMode.MANUAL
-                }
-                val nextSnap = when {
-                    state.scan.corners.isNotEmpty() -> state.scan.snap90Enabled
-                    nextMode == ScannerMode.ARCORE -> false
-                    nextMode == ScannerMode.MANUAL -> true
-                    else -> state.scan.snap90Enabled
-                }
+                val resolved = resolveScannerModeOnCapabilitiesRefresh(
+                    currentMode = state.scan.mode,
+                    currentSnap90 = state.scan.snap90Enabled,
+                    hasCorners = state.scan.corners.isNotEmpty(),
+                    userSelectedMode = state.hasUserSelectedMode,
+                    hasResolvedInitialMode = state.hasResolvedInitialMode,
+                    arCoreStatus = caps.arCoreStatus
+                )
                 val mergedCaps = if (caps.arCoreStatus == ArCoreSupportStatus.READY) {
                     caps.copy(
                         depthApiSupported = state.capabilities.depthApiSupported,
@@ -170,9 +215,10 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                 }
                 state.copy(
                     capabilities = mergedCaps,
+                    hasResolvedInitialMode = resolved.resolvedInitialMode,
                     scan = state.scan.copy(
-                        mode = nextMode,
-                        snap90Enabled = nextSnap
+                        mode = resolved.mode,
+                        snap90Enabled = resolved.snap90Enabled
                     )
                 )
             }
@@ -521,6 +567,8 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             }
             val nextIdx = (state.activeProject?.rooms?.size ?: 0) + 1
             state.copy(
+                hasResolvedInitialMode = true,
+                hasUserSelectedMode = true,
                 scan = ActiveScanState(
                     roomName = "Stanza $nextIdx",
                     mode = mode,

@@ -20,6 +20,8 @@ import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
+import com.linkvibes.groma.ui.viewmodel.ScannerMode
+import com.linkvibes.groma.ui.viewmodel.resolveScannerModeOnCapabilitiesRefresh
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -864,5 +866,56 @@ class ArScanPolicyTest {
         )
         assertTrue(obliqueLast is CloseAt90Result.Unavailable)
         assertTrue((obliqueLast as CloseAt90Result.Unavailable).reasonIt.contains("90°"))
+    }
+
+    @Test
+    fun refreshCapabilities_manualChosenWithNoCorners_onResumeWithArCoreReady_staysManual() {
+        // 1. Initial app launch on Fold8 (ARCore READY) -> selects ARCORE once
+        val startup = resolveScannerModeOnCapabilitiesRefresh(
+            currentMode = ScannerMode.MANUAL,
+            currentSnap90 = false,
+            hasCorners = false,
+            userSelectedMode = false,
+            hasResolvedInitialMode = false,
+            arCoreStatus = ArCoreSupportStatus.READY
+        )
+        assertEquals(ScannerMode.ARCORE, startup.mode)
+        assertTrue(startup.resolvedInitialMode)
+
+        // 2. User switches to MANUAL (0 corners), opens Photo Picker / PDF picker, returns (ON_RESUME -> ARCore READY)
+        // MUST stay MANUAL so ManualDrawingContent is NOT unmounted and the picked image is NOT lost!
+        val afterPhotoPicker = resolveScannerModeOnCapabilitiesRefresh(
+            currentMode = ScannerMode.MANUAL,
+            currentSnap90 = true,
+            hasCorners = false,
+            userSelectedMode = true,
+            hasResolvedInitialMode = true,
+            arCoreStatus = ArCoreSupportStatus.READY
+        )
+        assertEquals(ScannerMode.MANUAL, afterPhotoPicker.mode)
+        assertTrue(afterPhotoPicker.snap90Enabled)
+
+        // 3. Even if user chose MANUAL before initial probe completed -> MUST still stay MANUAL
+        val earlyManualPick = resolveScannerModeOnCapabilitiesRefresh(
+            currentMode = ScannerMode.MANUAL,
+            currentSnap90 = true,
+            hasCorners = false,
+            userSelectedMode = true,
+            hasResolvedInitialMode = false,
+            arCoreStatus = ArCoreSupportStatus.READY
+        )
+        assertEquals(ScannerMode.MANUAL, earlyManualPick.mode)
+
+        // 4. If currently in ARCORE and ARCore stops being READY -> falls back to MANUAL
+        val arCoreLost = resolveScannerModeOnCapabilitiesRefresh(
+            currentMode = ScannerMode.ARCORE,
+            currentSnap90 = false,
+            hasCorners = false,
+            userSelectedMode = true,
+            hasResolvedInitialMode = true,
+            arCoreStatus = ArCoreSupportStatus.UNSUPPORTED
+        )
+        assertEquals(ScannerMode.MANUAL, arCoreLost.mode)
+        assertTrue(arCoreLost.snap90Enabled)
     }
 }
