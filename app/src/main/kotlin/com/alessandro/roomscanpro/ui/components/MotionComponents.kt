@@ -184,10 +184,10 @@ fun SpatialSegmentedControl(
     darkGlass: Boolean = false
 ) {
     val haptics = LocalHapticFeedback.current
-    val containerColor = if (darkGlass) Color(0x88141821) else SpatialColors.SurfaceSoft
-    val thumbColor = if (darkGlass) Color(0xF0FFFFFF) else SpatialColors.SurfacePure
-    val activeText = if (darkGlass) SpatialColors.InkPrimary else SpatialColors.InkPrimary
-    val inactiveText = if (darkGlass) Color(0xFFD1D5DB) else SpatialColors.InkSecondary
+    val containerColor = if (darkGlass) Color(0xCC0B0D14) else SpatialColors.SurfaceSoft
+    val thumbColor = SpatialColors.SpatialBlue
+    val activeText = SpatialColors.OnPrimaryAccent
+    val inactiveText = SpatialColors.InkSecondary
 
     Surface(
         modifier = modifier.height(38.dp),
@@ -269,11 +269,11 @@ fun FloatingGlassNavigationBar(
     val selectedIdx = tabs.indexOf(selectedTab).coerceAtLeast(0)
     val haptics = LocalHapticFeedback.current
 
-    val dockBg = if (darkGlass) Color(0xD91A1D24) else Color(0xF5FFFFFF)
-    val dockBorder = if (darkGlass) Color.White.copy(alpha = 0.14f) else Color(0xFFE5E7EC)
-    val activePillBg = if (darkGlass) SpatialColors.SpatialBlue.copy(alpha = 0.28f) else SpatialColors.SurfaceTinted
-    val activeTint = if (darkGlass) Color(0xFF60B2FF) else SpatialColors.SpatialBlue
-    val inactiveTint = if (darkGlass) Color(0xFF9EA4B0) else SpatialColors.InkSecondary
+    val dockBg = Color(0xEB0E1017)
+    val dockBorder = Color.White.copy(alpha = 0.12f)
+    val activePillBg = SpatialColors.SpatialBlue.copy(alpha = 0.16f)
+    val activeTint = SpatialColors.SpatialBlue
+    val inactiveTint = SpatialColors.InkSecondary
 
     Box(
         modifier = modifier

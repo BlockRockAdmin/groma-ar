@@ -384,14 +384,14 @@ private fun CameraPresetChip(
     Surface(
         modifier = Modifier.springBounce(onClick = onClick),
         shape = RoundedCornerShape(999.dp),
-        color = if (selected) SpatialColors.InkPrimary else Color(0xECFFFFFF),
+        color = if (selected) SpatialColors.SpatialBlue else Color(0xCC0E1017),
         shadowElevation = 2.dp,
         border = if (selected) null else BorderStroke(0.6.dp, SpatialColors.Hairline)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (selected) Color.White else SpatialColors.InkSecondary,
+            color = if (selected) SpatialColors.OnPrimaryAccent else SpatialColors.InkSecondary,
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
         )
     }
@@ -452,11 +452,11 @@ private fun AppleStudio3DCanvas(
         val w = size.width
         val h = size.height
 
-        // Sunlit Architectural Cyclorama Studio Backdrop
+        // GROMA Dark Obsidian Architectural Cyclorama Studio Backdrop
         val bgColors = when (renderMode) {
-            Render3DMode.DOLLHOUSE -> listOf(Color(0xFFFFFFFF), Color(0xFFF3F2EE), Color(0xFFE9E7E1))
-            Render3DMode.LIDAR_XRAY -> listOf(Color(0xFFF7FAFF), Color(0xFFEBF2FC), Color(0xFFDFEAFA))
-            Render3DMode.WIREFRAME -> listOf(Color(0xFFFCFBF8), Color(0xFFF6F3EC), Color(0xFFEEEAE0))
+            Render3DMode.DOLLHOUSE -> listOf(Color(0xFF131826), Color(0xFF0A0D14), Color(0xFF06070A))
+            Render3DMode.LIDAR_XRAY -> listOf(Color(0xFF0C1726), Color(0xFF070C14), Color(0xFF05070B))
+            Render3DMode.WIREFRAME -> listOf(Color(0xFF11141C), Color(0xFF090B10), Color(0xFF050608))
         }
         drawRect(
             brush = Brush.radialGradient(
@@ -575,33 +575,33 @@ private fun AppleStudio3DCanvas(
                     val wallAlpha = 0.44f + depthT * 0.52f
                     val fillColor = when (pf.face.kind) {
                         FaceKind.FLOOR -> Color(
-                            red = (0.86f + accent.red * 0.10f).coerceAtMost(1f),
-                            green = (0.85f + accent.green * 0.10f).coerceAtMost(1f),
-                            blue = (0.82f + accent.blue * 0.12f).coerceAtMost(1f),
-                            alpha = 0.98f
-                        )
-                        FaceKind.WALL -> Color(
-                            red = 0.98f * pf.shade,
-                            green = 0.97f * pf.shade,
-                            blue = 0.95f * pf.shade,
-                            alpha = wallAlpha
-                        )
-                        FaceKind.GLASS_WINDOW -> SpatialColors.SpatialBlueSoft.copy(alpha = 0.34f)
-                        FaceKind.DOOR_PANEL -> SpatialColors.WarmOak.copy(alpha = 0.80f * pf.shade)
-                        FaceKind.FURNITURE -> Color(
-                            red = (0.76f * pf.shade + accent.red * 0.14f).coerceAtMost(1f),
-                            green = (0.74f * pf.shade + accent.green * 0.14f).coerceAtMost(1f),
-                            blue = (0.71f * pf.shade + accent.blue * 0.16f).coerceAtMost(1f),
+                            red = (0.10f + accent.red * 0.14f).coerceAtMost(1f),
+                            green = (0.13f + accent.green * 0.14f).coerceAtMost(1f),
+                            blue = (0.19f + accent.blue * 0.16f).coerceAtMost(1f),
                             alpha = 0.96f
                         )
-                        FaceKind.CEILING -> Color(0xFFFFFFFF).copy(alpha = 0.30f)
+                        FaceKind.WALL -> Color(
+                            red = 0.16f * pf.shade,
+                            green = 0.19f * pf.shade,
+                            blue = 0.27f * pf.shade,
+                            alpha = wallAlpha
+                        )
+                        FaceKind.GLASS_WINDOW -> SpatialColors.SpatialBlueSoft.copy(alpha = 0.36f)
+                        FaceKind.DOOR_PANEL -> SpatialColors.WarmOak.copy(alpha = 0.80f * pf.shade)
+                        FaceKind.FURNITURE -> Color(
+                            red = (0.14f * pf.shade + accent.red * 0.16f).coerceAtMost(1f),
+                            green = (0.16f * pf.shade + accent.green * 0.16f).coerceAtMost(1f),
+                            blue = (0.22f * pf.shade + accent.blue * 0.18f).coerceAtMost(1f),
+                            alpha = 0.94f
+                        )
+                        FaceKind.CEILING -> Color(0xFF38BDF8).copy(alpha = 0.12f)
                     }
                     val strokeColor = when (pf.face.kind) {
                         FaceKind.GLASS_WINDOW -> SpatialColors.SpatialBlueSoft
-                        FaceKind.DOOR_PANEL -> Color(0xFF8C5A2B)
-                        FaceKind.WALL -> Color(0xFF9EA4B0).copy(alpha = 0.45f)
-                        FaceKind.FURNITURE -> Color(0xFF8E939E).copy(alpha = 0.55f)
-                        else -> Color(0xFFC7CBD4).copy(alpha = 0.65f)
+                        FaceKind.DOOR_PANEL -> SpatialColors.WarmOak
+                        FaceKind.WALL -> SpatialColors.SpatialBlue.copy(alpha = 0.55f)
+                        FaceKind.FURNITURE -> Color(0xFF64748B).copy(alpha = 0.70f)
+                        else -> SpatialColors.SpatialBlueSoft.copy(alpha = 0.45f)
                     }
                     drawPath(path, color = fillColor)
                     drawPath(

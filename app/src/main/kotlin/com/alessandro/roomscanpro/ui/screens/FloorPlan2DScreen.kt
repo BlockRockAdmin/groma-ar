@@ -350,7 +350,7 @@ fun FloorPlan2DScreen(
                             Surface(
                                 modifier = Modifier.springBounce(onClick = { onAddOpening(activeRoom.id, safeWallIdx, OpeningType.DOOR) }),
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color(0xFFFAF1E6)
+                                color = Color(0x22F59E0B)
                             ) {
                                 Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Outlined.DoorFront, contentDescription = null, tint = SpatialColors.WarmOak, modifier = Modifier.size(14.dp))
@@ -361,7 +361,7 @@ fun FloorPlan2DScreen(
                             Surface(
                                 modifier = Modifier.springBounce(onClick = { onAddOpening(activeRoom.id, safeWallIdx, OpeningType.WINDOW) }),
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color(0xFFEAF6FD)
+                                color = Color(0x2238BDF8)
                             ) {
                                 Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Outlined.Window, contentDescription = null, tint = SpatialColors.SpatialBlueSoft, modifier = Modifier.size(14.dp))
@@ -398,21 +398,21 @@ private fun ArchitecturalPaperCanvas(
 ) {
     val dimBgPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#FAFFFFFF")
+            color = android.graphics.Color.parseColor("#E60E1017")
             style = Paint.Style.FILL
-            setShadowLayer(6f, 0f, 2f, android.graphics.Color.parseColor("#18000000"))
+            setShadowLayer(6f, 0f, 2f, android.graphics.Color.parseColor("#66000000"))
         }
     }
     val dimBorderPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#D9DCE3")
+            color = android.graphics.Color.parseColor("#44E8FF2A")
             style = Paint.Style.STROKE
             strokeWidth = 1.5f
         }
     }
     val dimPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#1D1D1F")
+            color = android.graphics.Color.parseColor("#E8FF2A")
             textSize = 24f
             isFakeBoldText = true
             textAlign = Paint.Align.CENTER
@@ -420,7 +420,7 @@ private fun ArchitecturalPaperCanvas(
     }
     val roomTitlePaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#1D1D1F")
+            color = android.graphics.Color.parseColor("#F3F5F8")
             textSize = 30f
             isFakeBoldText = true
             textAlign = Paint.Align.CENTER
@@ -428,7 +428,7 @@ private fun ArchitecturalPaperCanvas(
     }
     val roomAreaPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#0071E3")
+            color = android.graphics.Color.parseColor("#38BDF8")
             textSize = 26f
             isFakeBoldText = true
             textAlign = Paint.Align.CENTER
@@ -449,7 +449,8 @@ private fun ArchitecturalPaperCanvas(
 
         fun worldToPx(p: Point2D) = Offset(originX + p.x * scale, originY + p.y * scale)
 
-        // Ultra-refined Architectural Drafting Paper Grid
+        // GROMA Obsidian CAD Blueprint Grid
+        drawRect(color = Color(0xFF06070A))
         val startX = floor(((-originX) / scale).toDouble()).toInt() - 1
         val endX = floor(((size.width - originX) / scale).toDouble()).toInt() + 1
         val startY = floor(((-originY) / scale).toDouble()).toInt() - 1
@@ -458,19 +459,19 @@ private fun ArchitecturalPaperCanvas(
         for (gx in startX..endX) {
             val x = originX + gx * scale
             drawLine(
-                color = if (gx % 5 == 0) Color(0xFFE7E9EF) else Color(0xFFF3F4F7),
+                color = if (gx % 5 == 0) Color(0x1EFFFFFF) else Color(0x0DFFFFFF),
                 start = Offset(x, 0f),
                 end = Offset(x, size.height),
-                strokeWidth = if (gx % 5 == 0) 1.5f else 0.9f
+                strokeWidth = if (gx % 5 == 0) 1.4f else 0.8f
             )
         }
         for (gy in startY..endY) {
             val y = originY + gy * scale
             drawLine(
-                color = if (gy % 5 == 0) Color(0xFFE7E9EF) else Color(0xFFF3F4F7),
+                color = if (gy % 5 == 0) Color(0x1EFFFFFF) else Color(0x0DFFFFFF),
                 start = Offset(0f, y),
                 end = Offset(size.width, y),
-                strokeWidth = if (gy % 5 == 0) 1.5f else 0.9f
+                strokeWidth = if (gy % 5 == 0) 1.4f else 0.8f
             )
         }
 
@@ -498,8 +499,8 @@ private fun ArchitecturalPaperCanvas(
                 val hd = item.depthMeters * 0.5f
                 val topLeft = worldToPx(Point2D(cx - hw, cy - hd))
                 val boxSize = Size(item.widthMeters * scale, item.depthMeters * scale)
-                drawRect(color = Color(0xFFEAECEF).copy(alpha = 0.72f), topLeft = topLeft, size = boxSize)
-                drawRect(color = Color(0xFFC7CCD6), topLeft = topLeft, size = boxSize, style = Stroke(width = 1.6f))
+                drawRect(color = Color(0xFF141822).copy(alpha = 0.88f), topLeft = topLeft, size = boxSize)
+                drawRect(color = Color(0xFF334155), topLeft = topLeft, size = boxSize, style = Stroke(width = 1.6f))
             }
 
             // Crisp Charcoal Architectural Walls
@@ -530,7 +531,7 @@ private fun ArchitecturalPaperCanvas(
 
                 when (op.type) {
                     OpeningType.DOOR -> {
-                        drawLine(Color.White, oStart, oEnd, strokeWidth = 9.5f)
+                        drawLine(Color(0xFF06070A), oStart, oEnd, strokeWidth = 9.5f)
                         val r = (oEnd - oStart).getDistance()
                         val wallAngleDeg = (atan2((oEnd.y - oStart.y).toDouble(), (oEnd.x - oStart.x).toDouble()) * 180.0 / PI).toFloat()
                         val perpRad = (wallAngleDeg + 90f) * PI / 180.0
@@ -547,12 +548,12 @@ private fun ArchitecturalPaperCanvas(
                         )
                     }
                     OpeningType.WINDOW -> {
-                        drawLine(Color.White, oStart, oEnd, strokeWidth = 10f)
+                        drawLine(Color(0xFF06070A), oStart, oEnd, strokeWidth = 10f)
                         drawLine(SpatialColors.SpatialBlueSoft, oStart, oEnd, strokeWidth = 7.5f, cap = StrokeCap.Butt)
-                        drawLine(Color.White, oStart, oEnd, strokeWidth = 2.5f)
+                        drawLine(Color(0xFF06070A), oStart, oEnd, strokeWidth = 2.5f)
                     }
                     OpeningType.ARCHWAY -> {
-                        drawLine(Color.White, oStart, oEnd, strokeWidth = 9.5f)
+                        drawLine(Color(0xFF06070A), oStart, oEnd, strokeWidth = 9.5f)
                         drawLine(SpatialColors.SageGreen, oStart, oEnd, strokeWidth = 2.8f)
                     }
                 }
@@ -561,8 +562,8 @@ private fun ArchitecturalPaperCanvas(
             // Corner Vertex Nodes
             for (pt in wc) {
                 val p = worldToPx(pt)
-                drawCircle(color = Color.White, radius = 5.5f, center = p)
-                drawCircle(color = SpatialColors.InkPrimary, radius = 3.2f, center = p)
+                drawCircle(color = Color(0xFF06070A), radius = 5.5f, center = p)
+                drawCircle(color = SpatialColors.SpatialBlue, radius = 3.2f, center = p)
             }
         }
 

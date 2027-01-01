@@ -108,13 +108,13 @@ fun ExportBottomSheet(
                 Spacer(Modifier.height(2.dp))
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFFE7F6EC),
-                    border = BorderStroke(0.8.dp, SpatialColors.SageGreen.copy(alpha = 0.35f))
+                    color = Color(0x1E22C55E),
+                    border = BorderStroke(0.8.dp, SpatialColors.SageGreen.copy(alpha = 0.45f))
                 ) {
                     Text(
                         text = "Salvato: ${lastExport.file.name} (${lastExport.sizeBytes} byte)",
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFF14532D),
+                        color = Color(0xFF4ADE80),
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                     )
                 }

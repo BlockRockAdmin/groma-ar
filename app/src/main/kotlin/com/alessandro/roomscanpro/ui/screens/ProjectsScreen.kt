@@ -103,15 +103,25 @@ fun ProjectsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "RoomScan",
-                            style = MaterialTheme.typography.displaySmall,
-                            color = SpatialColors.InkPrimary
-                        )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(SpatialColors.SpatialBlue)
+                            )
+                            Spacer(Modifier.width(9.dp))
+                            Text(
+                                text = "GROMA",
+                                style = MaterialTheme.typography.displaySmall,
+                                color = SpatialColors.InkPrimary
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
                                     .clip(CircleShape)
                                     .background(SpatialColors.SageGreen)
                             )
@@ -173,7 +183,7 @@ fun ProjectsScreen(
                         Surface(
                             modifier = Modifier.springBounce(onClick = { onSelectProject(proj.id) }),
                             shape = RoundedCornerShape(999.dp),
-                            color = if (selected) SpatialColors.InkPrimary else SpatialColors.SurfacePure,
+                            color = if (selected) SpatialColors.SpatialBlue else SpatialColors.SurfacePure,
                             shadowElevation = if (selected) 4.dp else 1.dp,
                             border = if (selected) null else BorderStroke(0.6.dp, SpatialColors.Hairline)
                         ) {
@@ -184,14 +194,14 @@ fun ProjectsScreen(
                                 Icon(
                                     Icons.Outlined.HomeWork,
                                     contentDescription = null,
-                                    tint = if (selected) Color.White else SpatialColors.InkSecondary,
+                                    tint = if (selected) SpatialColors.OnPrimaryAccent else SpatialColors.InkSecondary,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = proj.name,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) Color.White else SpatialColors.InkPrimary,
+                                    color = if (selected) SpatialColors.OnPrimaryAccent else SpatialColors.InkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -319,7 +329,10 @@ fun ProjectsScreen(
                                 Button(
                                     onClick = onStartScan,
                                     shape = RoundedCornerShape(999.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = SpatialColors.SpatialBlue)
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = SpatialColors.SpatialBlue,
+                                        contentColor = SpatialColors.OnPrimaryAccent
+                                    )
                                 ) {
                                     Text("Avvia Scanner")
                                 }
@@ -380,13 +393,14 @@ private fun AppleHouseHeroCard(
                 spotColor = SpatialColors.ShadowTint
             ),
         shape = RoundedCornerShape(26.dp),
-        color = SpatialColors.SurfacePure
+        color = SpatialColors.SurfacePure,
+        border = BorderStroke(0.8.dp, SpatialColors.Hairline)
     ) {
         Column(
             modifier = Modifier
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(Color.White, Color(0xFFF6F9FF))
+                        colors = listOf(Color(0xFF121622), Color(0xFF0A0C11))
                     )
                 )
                 .padding(20.dp)
@@ -492,14 +506,14 @@ private fun AppleHouseHeroCard(
                         Icon(
                             Icons.Rounded.CameraAlt,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = SpatialColors.OnPrimaryAccent,
                             modifier = Modifier.size(17.dp)
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = "Scansiona",
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
+                            color = SpatialColors.OnPrimaryAccent,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -732,7 +746,10 @@ private fun NewProjectDialog(
             Button(
                 onClick = { onConfirm(name, subtitle) },
                 shape = RoundedCornerShape(999.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = SpatialColors.SpatialBlue)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SpatialColors.SpatialBlue,
+                    contentColor = SpatialColors.OnPrimaryAccent
+                )
             ) { Text("Crea e Scansiona") }
         },
         dismissButton = {

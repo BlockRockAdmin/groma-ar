@@ -54,27 +54,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT
-            ),
-            navigationBarStyle = SystemBarStyle.light(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT
-            )
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         setContent {
             RoomScanProTheme {
                 RoomScanApp(
-                    onSystemBarDarkModeChanged = { dark ->
-                        val style = if (dark) {
-                            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-                        } else {
-                            SystemBarStyle.light(
-                                android.graphics.Color.TRANSPARENT,
-                                android.graphics.Color.TRANSPARENT
-                            )
-                        }
+                    onSystemBarDarkModeChanged = {
+                        val style = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
                     }
                 )
@@ -190,11 +177,11 @@ private fun RoomScanApp(
             }
         }
 
-        // Apple Floating Liquid-Glass Navigation Bar
+        // GROMA Floating Obsidian Glass Navigation Bar
         FloatingGlassNavigationBar(
             selectedTab = state.selectedTab,
             onSelectTab = viewModel::selectTab,
-            darkGlass = isDarkScanner,
+            darkGlass = true,
             modifier = Modifier.align(Alignment.BottomCenter)
         )
 
@@ -213,13 +200,13 @@ private fun RoomScanApp(
             Surface(
                 modifier = Modifier.shadow(12.dp, RoundedCornerShape(999.dp)),
                 shape = RoundedCornerShape(999.dp),
-                color = SpatialColors.InkPrimary,
-                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.14f))
+                color = SpatialColors.SurfaceSoft,
+                border = BorderStroke(0.8.dp, SpatialColors.SpatialBlue.copy(alpha = 0.45f))
             ) {
                 Text(
                     text = state.statusBanner.orEmpty(),
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
+                    color = SpatialColors.InkPrimary,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
             }

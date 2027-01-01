@@ -269,14 +269,14 @@ fun ArScannerScreen(
 
                 // Subtle Magnetic Snap Pill
                 val snapBg by animateColorAsState(
-                    targetValue = if (scan.snap90Enabled) Color.White.copy(alpha = 0.90f) else SpatialColors.GlassDark,
+                    targetValue = if (scan.snap90Enabled) SpatialColors.SpatialBlue else SpatialColors.GlassDark,
                     label = "snap_bg"
                 )
                 Surface(
                     modifier = Modifier.springBounce(onClick = onToggleSnap90),
                     shape = RoundedCornerShape(999.dp),
                     color = snapBg,
-                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f))
+                    border = BorderStroke(0.8.dp, if (scan.snap90Enabled) SpatialColors.SpatialBlue else Color.White.copy(alpha = 0.18f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -285,14 +285,14 @@ fun ArScannerScreen(
                         Icon(
                             Icons.Outlined.GridOn,
                             contentDescription = null,
-                            tint = if (scan.snap90Enabled) SpatialColors.SpatialBlue else Color.White.copy(alpha = 0.75f),
+                            tint = if (scan.snap90Enabled) SpatialColors.OnPrimaryAccent else Color.White.copy(alpha = 0.75f),
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
                             text = if (scan.snap90Enabled) "Snap 90° Attivo" else "Snap Libero",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (scan.snap90Enabled) SpatialColors.InkPrimary else Color.White
+                            color = if (scan.snap90Enabled) SpatialColors.OnPrimaryAccent else Color.White
                         )
                     }
                 }
@@ -314,7 +314,7 @@ fun ArScannerScreen(
                 .shadow(20.dp, RoundedCornerShape(28.dp), ambientColor = Color(0x44000000), spotColor = Color(0x44000000)),
             shape = RoundedCornerShape(28.dp),
             color = SpatialColors.GlassWhite,
-            border = BorderStroke(1.dp, Color.White)
+            border = BorderStroke(1.dp, SpatialColors.Hairline)
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -392,7 +392,7 @@ fun ArScannerScreen(
                         icon = Icons.Outlined.DoorFront,
                         label = "Porta",
                         tint = SpatialColors.WarmOak,
-                        bg = Color(0xFFFAF1E6),
+                        bg = Color(0x22F59E0B),
                         onClick = { onAddOpening(OpeningType.DOOR) },
                         modifier = Modifier.weight(1f)
                     )
@@ -400,7 +400,7 @@ fun ArScannerScreen(
                         icon = Icons.Outlined.Window,
                         label = "Finestra",
                         tint = SpatialColors.SpatialBlueSoft,
-                        bg = Color(0xFFEAF6FD),
+                        bg = Color(0x2238BDF8),
                         onClick = { onAddOpening(OpeningType.WINDOW) },
                         modifier = Modifier.weight(1f)
                     )
@@ -465,12 +465,12 @@ fun ArScannerScreen(
                                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Outlined.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Outlined.Add, contentDescription = null, tint = SpatialColors.OnPrimaryAccent, modifier = Modifier.size(19.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = if (scan.corners.isEmpty()) "Fissa 1° Angolo" else "Aggiungi Angolo (${scan.corners.size + 1})",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
+                                    color = SpatialColors.OnPrimaryAccent,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -729,7 +729,7 @@ private fun AppleLiveMinimap(
             .shadow(10.dp, RoundedCornerShape(20.dp)),
         shape = RoundedCornerShape(20.dp),
         color = SpatialColors.GlassWhite,
-        border = BorderStroke(1.dp, Color.White)
+        border = BorderStroke(1.dp, SpatialColors.Hairline)
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(
