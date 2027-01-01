@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.HomeWork
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Map
@@ -57,8 +58,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.HouseProject
@@ -365,6 +372,13 @@ fun ProjectsScreen(
                         )
                     }
                 }
+            }
+        }
+
+        // Required Google Play Services for AR (ARCore) Privacy Disclosure
+        item {
+            StaggeredSpringEntrance(index = 6) {
+                ArCorePrivacyNoticeCard()
             }
         }
     }
@@ -677,6 +691,64 @@ private fun SpatialRoomCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ArCorePrivacyNoticeCard() {
+    val palette = SpatialColors.current
+    val linkColor = if (palette.isDark) palette.spatialBlueSoft else palette.spatialBlue
+    val linkStyles = TextLinkStyles(
+        style = SpanStyle(
+            color = linkColor,
+            fontWeight = FontWeight.Medium,
+            textDecoration = TextDecoration.Underline
+        )
+    )
+    val noticeText = buildAnnotatedString {
+        append("This application runs on ")
+        withLink(
+            LinkAnnotation.Url(
+                url = "https://play.google.com/store/apps/details?id=com.google.ar.core",
+                styles = linkStyles
+            )
+        ) {
+            append("Google Play Services for AR")
+        }
+        append(" (ARCore), which is provided by Google and governed by the ")
+        withLink(
+            LinkAnnotation.Url(
+                url = "https://policies.google.com/privacy",
+                styles = linkStyles
+            )
+        ) {
+            append("Google Privacy Policy.")
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = palette.surfacePure,
+        border = BorderStroke(0.6.dp, palette.hairline)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Info,
+                contentDescription = null,
+                tint = palette.inkTertiary,
+                modifier = Modifier.padding(top = 2.dp).size(16.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = noticeText,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.inkSecondary
+            )
         }
     }
 }
