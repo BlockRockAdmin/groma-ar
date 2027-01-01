@@ -776,20 +776,10 @@ fun evaluateClosingWall90Deviation(
 }
 
 /**
- * Evaluates a room before saving in ANY scanner mode (90°, Dritto, OR Libero):
- * - Checks every wall `i -> (i + 1) % n` (including the closing wall!) against the 1st wall's
- *   orthogonal axes (`u0` parallel or `v0` perpendicular).
- * - If ALL walls are within [maxOrthoRoomDeg] (20°) of the 1st wall's axes (rectilinear room)
- *   AND at least one wall deviates by more than [warnThresholdDeg] (5°):
- *   Returns a [NearlyOrthoSaveCheck] with the 90°-squared candidate and the maximum corner
- *   displacement in meters so the user can choose «Raddrizza a 90°», «Torna al rilievo», or «Salva così».
- * - Returns null if the room intentionally has non-orthogonal walls (> 20°) or all walls are <= 5°.
+ * Computes the maximum deviation in degrees of ANY wall `i -> (i + 1) % n` (closing wall included!)
+ * from the 1st wall's orthogonal axes (`u0` parallel or `v0` perpendicular).
  */
-fun evaluateNearlyOrthoSaveCheck(
-    corners: List<Point2D>,
-    warnThresholdDeg: Float = 5.0f,
-    maxOrthoRoomDeg: Float = 20.0f
-): NearlyOrthoSaveCheck? {
+fun maxWallDeviationFromFirstWallAxesDeg(corners: List<Point2D>): Float? {
     val n = corners.size
     if (n < 3) return null
     val c0 = corners[0]
@@ -818,21 +808,45 @@ fun evaluateNearlyOrthoSaveCheck(
             abs(ux * v0x + uz * v0z)
         ).coerceIn(0f, 1f)
         val deg = Math.toDegrees(acos(cosAlign.toDouble())).toFloat()
-        if (deg > maxOrthoRoomDeg) {
-            // Room has an intentional diagonal/non-orthogonal wall (> 20°) -> do not nag
-            return null
-        }
         if (deg > maxDevDeg) maxDevDeg = deg
     }
+    return maxDevDeg
+}
 
+/**
+ * Evaluates a room before saving in ANY scanner mode (90°, Dritto, OR Libero):
+ * - Checks every wall `i -> (i + 1) % n` (including the closing wall!) against the 1st wall's
+ *   orthogonal axes (`u0` parallel or `v0` perpendicular).
+ * - If ALL walls are within [maxOrthoRoomDeg] (20°) of the 1st wall's axes (rectilinear room)
+ *   AND at least one wall deviates by more than [warnThresholdDeg] (5°):
+ *   Attempts `squareUpRoomTo90` and RE-CHECKS EVERY WALL (including the closing wall!).
+ *   Offers `squaredCorners` ONLY if every wall of the squared room is within [maxSquaredResidualDeg] (1°);
+ *   otherwise returns `squaredCorners = null` so the UI does not offer a broken «Raddrizza a 90°»
+ *   and instead warns «La stanza non si chiude a 90°: ricontrolla il 1° angolo».
+ * - Returns null if the room intentionally has non-orthogonal walls (> 20°) or all walls are <= 5°.
+ */
+fun evaluateNearlyOrthoSaveCheck(
+    corners: List<Point2D>,
+    warnThresholdDeg: Float = 5.0f,
+    maxOrthoRoomDeg: Float = 20.0f,
+    maxSquaredResidualDeg: Float = 1.0f
+): NearlyOrthoSaveCheck? {
+    val maxDevDeg = maxWallDeviationFromFirstWallAxesDeg(corners) ?: return null
+    if (maxDevDeg > maxOrthoRoomDeg) {
+        // Room has an intentional diagonal/non-orthogonal wall (> 20°) -> do not nag
+        return null
+    }
     if (maxDevDeg <= warnThresholdDeg) return null
 
     val tempRoom = RoomModel(name = "", corners = corners)
     val squared = RoomGeometryEngine.squareUpRoomTo90(tempRoom).corners
+    val squaredMaxDev = maxWallDeviationFromFirstWallAxesDeg(squared)
     val canSquare = squared.size == corners.size &&
         squared != corners &&
         !RoomGeometryEngine.hasSelfIntersection(squared, closed = true) &&
-        RoomGeometryEngine.polygonArea(squared) >= 0.20f
+        RoomGeometryEngine.polygonArea(squared) >= 0.20f &&
+        squaredMaxDev != null &&
+        squaredMaxDev <= maxSquaredResidualDeg
     val maxShift = if (canSquare) {
         corners.indices.maxOf { idx -> RoomGeometryEngine.distance(corners[idx], squared[idx]) }
     } else {

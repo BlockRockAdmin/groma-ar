@@ -116,6 +116,118 @@ data class PlanComparisonSummary(
     val rows: List<PlanWallComparisonRow>
 )
 
+/**
+ * Pure reducer for AR session interruption (session closed, recreated, or tab exit):
+ * clears ARCore coordinates from the previous session while preserving user-selected
+ * [ActiveScanState.guideMode] (e.g. Libero) and active [ActiveScanState.planGuide].
+ */
+fun resetScanAfterArInterruption(
+    current: ActiveScanState,
+    nextRoomName: String,
+    newSessionId: Long?
+): ActiveScanState = ActiveScanState(
+    roomName = nextRoomName,
+    mode = current.mode,
+    snap90Enabled = current.snap90Enabled,
+    guideMode = current.guideMode,
+    ceilingHeightMeters = current.ceilingHeightMeters,
+    arSessionId = newSessionId,
+    floorPlanOverlay = current.floorPlanOverlay,
+    planGuide = current.planGuide
+)
+
+/**
+ * Pure reducer for switching scanner mode (ARCore <-> Manual) while preserving [ActiveScanState.guideMode],
+ * ceiling height, loaded floor plan overlay, and active plan guide.
+ */
+fun applySelectScannerMode(
+    current: ActiveScanState,
+    nextRoomName: String,
+    mode: ScannerMode
+): ActiveScanState = ActiveScanState(
+    roomName = nextRoomName,
+    mode = mode,
+    snap90Enabled = mode == ScannerMode.MANUAL,
+    guideMode = current.guideMode,
+    ceilingHeightMeters = current.ceilingHeightMeters,
+    floorPlanOverlay = current.floorPlanOverlay,
+    planGuide = current.planGuide
+)
+
+/**
+ * Pure reducer for starting a plan guide on [current]:
+ * - Returns null without altering [current] if [startCornerIdx] and [secondCornerIdx] are not adjacent.
+ * - When [keepExistingCorners] is true, keeps all already-placed corners, anchors, openings, and flags
+ *   so alignment matches them by index 0..k-1.
+ * - When [keepExistingCorners] is false, resets corners/anchors cleanly to start from corner 1.
+ */
+fun applyStartPlanGuide(
+    current: ActiveScanState,
+    room: RoomModel,
+    startCornerIdx: Int,
+    secondCornerIdx: Int,
+    keepExistingCorners: Boolean
+): ActiveScanState? {
+    val ordered = PlanGuideAligner.orderPlanCorners(room.corners, startCornerIdx, secondCornerIdx)
+        ?: return null
+    val guide = ActivePlanGuideState(
+        sourceRoomId = room.id,
+        sourceRoomName = room.name,
+        orderedPlanCorners = ordered
+    )
+    return if (keepExistingCorners) {
+        current.copy(
+            planGuide = guide,
+            pendingWallDiscrepancy = null
+        )
+    } else {
+        current.copy(
+            corners = emptyList(),
+            rawAnchorCorners = emptyList(),
+            openings = emptyList(),
+            isClosed = false,
+            arCornerCount = 0,
+            hasAutoDetectedCorners = false,
+            planGuide = guide,
+            fromPlanCornerIndices = emptySet(),
+            pendingWallDiscrepancy = null
+        )
+    }
+}
+
+/**
+ * Pure reducer for «Rifai l'angolo» in the wall discrepancy dialog:
+ * ALWAYS uncloses the perimeter AND drops the last corner (even when the room had just closed
+ * on the closing wall), keeping `rawAnchorCorners`, `corners`, `openings`, and `fromPlanCornerIndices`
+ * strictly synchronized with a single `requestUndoLastAnchor()` on the GL thread.
+ */
+fun applyRedoLastCornerForDiscrepancy(current: ActiveScanState): ActiveScanState {
+    if (current.corners.isEmpty()) {
+        return current.copy(isClosed = false, pendingWallDiscrepancy = null)
+    }
+    val trimmedRaw = if (current.mode == ScannerMode.ARCORE) {
+        current.rawAnchorCorners.dropLast(1)
+    } else {
+        current.rawAnchorCorners
+    }
+    val trimmedCorners = if (current.mode == ScannerMode.ARCORE) {
+        rebuildCornersFromAnchors(trimmedRaw, current.snap90Enabled)
+    } else {
+        current.corners.dropLast(1)
+    }
+    val trimmedOpenings = current.openings.filter { it.wallIndex < (trimmedCorners.size - 1).coerceAtLeast(0) }
+    val trimmedFromPlan = current.fromPlanCornerIndices.filter { it < trimmedCorners.size }.toSet()
+    return current.copy(
+        corners = trimmedCorners,
+        rawAnchorCorners = trimmedRaw,
+        openings = trimmedOpenings,
+        isClosed = false,
+        arCornerCount = trimmedRaw.size,
+        fromPlanCornerIndices = trimmedFromPlan,
+        pendingWallDiscrepancy = null
+    )
+}
+
 data class ActiveScanState(
     val roomName: String = "Nuova Stanza",
     val category: RoomCategory = RoomCategory.LIVING,
@@ -256,12 +368,10 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                     val nextIdx = (state.activeProject?.rooms?.size ?: 0) + 1
                     return@update state.copy(
                         selectedTab = tab,
-                        scan = ActiveScanState(
-                            roomName = "Stanza $nextIdx",
-                            mode = s.mode,
-                            snap90Enabled = s.snap90Enabled,
-                            ceilingHeightMeters = s.ceilingHeightMeters,
-                            floorPlanOverlay = s.floorPlanOverlay
+                        scan = resetScanAfterArInterruption(
+                            current = s,
+                            nextRoomName = "Stanza $nextIdx",
+                            newSessionId = null
                         ),
                         statusBanner = guard.warningMessageIt
                     )
@@ -286,6 +396,7 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                     roomName = "Stanza $nextIdx",
                     mode = state.scan.mode,
                     snap90Enabled = state.scan.snap90Enabled,
+                    guideMode = state.scan.guideMode,
                     ceilingHeightMeters = state.scan.ceilingHeightMeters
                 )
             } else {
@@ -319,6 +430,7 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                         roomName = "Stanza 1",
                         mode = it.scan.mode,
                         snap90Enabled = it.scan.snap90Enabled,
+                        guideMode = it.scan.guideMode,
                         ceilingHeightMeters = it.scan.ceilingHeightMeters
                     ),
                     statusBanner = "Progetto \"$clean\" creato"
@@ -588,12 +700,10 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             state.copy(
                 hasResolvedInitialMode = true,
                 hasUserSelectedMode = true,
-                scan = ActiveScanState(
-                    roomName = "Stanza $nextIdx",
-                    mode = mode,
-                    snap90Enabled = mode == ScannerMode.MANUAL,
-                    ceilingHeightMeters = state.scan.ceilingHeightMeters,
-                    floorPlanOverlay = state.scan.floorPlanOverlay
+                scan = applySelectScannerMode(
+                    current = state.scan,
+                    nextRoomName = "Stanza $nextIdx",
+                    mode = mode
                 )
             )
         }
@@ -616,13 +726,10 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                 val nextIdx = (state.activeProject?.rooms?.size ?: 0) + 1
                 state.copy(
                     capabilities = updatedCaps,
-                    scan = ActiveScanState(
-                        roomName = "Stanza $nextIdx",
-                        mode = s.mode,
-                        snap90Enabled = s.snap90Enabled,
-                        ceilingHeightMeters = s.ceilingHeightMeters,
-                        arSessionId = sessionId,
-                        floorPlanOverlay = s.floorPlanOverlay
+                    scan = resetScanAfterArInterruption(
+                        current = s,
+                        nextRoomName = "Stanza $nextIdx",
+                        newSessionId = sessionId
                     ),
                     statusBanner = guard.warningMessageIt
                 )
@@ -648,13 +755,10 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             if (guard.shouldResetArScan) {
                 val nextIdx = (state.activeProject?.rooms?.size ?: 0) + 1
                 state.copy(
-                    scan = ActiveScanState(
-                        roomName = "Stanza $nextIdx",
-                        mode = s.mode,
-                        snap90Enabled = s.snap90Enabled,
-                        ceilingHeightMeters = s.ceilingHeightMeters,
-                        arSessionId = null,
-                        floorPlanOverlay = s.floorPlanOverlay
+                    scan = resetScanAfterArInterruption(
+                        current = s,
+                        nextRoomName = "Stanza $nextIdx",
+                        newSessionId = null
                     ),
                     statusBanner = guard.warningMessageIt
                 )
@@ -758,34 +862,35 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun startPlanGuide(room: RoomModel, startCornerIdx: Int, secondCornerIdx: Int): Boolean {
-        val ordered = PlanGuideAligner.orderPlanCorners(room.corners, startCornerIdx, secondCornerIdx)
-        if (ordered == null) {
-            _uiState.update { it.copy(statusBanner = "Scegli due angoli adiacenti sulla pianta di riferimento.") }
-            return false
-        }
+    fun startPlanGuide(
+        room: RoomModel,
+        startCornerIdx: Int,
+        secondCornerIdx: Int,
+        keepExistingCorners: Boolean = false
+    ): Boolean {
+        var started = false
         _uiState.update { state ->
-            val s = state.scan
-            state.copy(
-                scan = s.copy(
-                    corners = emptyList(),
-                    rawAnchorCorners = emptyList(),
-                    openings = emptyList(),
-                    isClosed = false,
-                    arCornerCount = 0,
-                    hasAutoDetectedCorners = false,
-                    planGuide = ActivePlanGuideState(
-                        sourceRoomId = room.id,
-                        sourceRoomName = room.name,
-                        orderedPlanCorners = ordered
-                    ),
-                    fromPlanCornerIndices = emptySet(),
-                    pendingWallDiscrepancy = null
-                ),
-                statusBanner = "Pianta guida «${room.name}» attiva: fissa il 1° e il 2° angolo"
+            val updated = applyStartPlanGuide(
+                current = state.scan,
+                room = room,
+                startCornerIdx = startCornerIdx,
+                secondCornerIdx = secondCornerIdx,
+                keepExistingCorners = keepExistingCorners
             )
+            if (updated == null) {
+                return@update state.copy(
+                    statusBanner = "Scegli due angoli adiacenti sulla pianta di riferimento."
+                )
+            }
+            started = true
+            val banner = if (keepExistingCorners && updated.corners.isNotEmpty()) {
+                "Pianta guida «${room.name}» attivata sui ${updated.corners.size} angoli già fissati"
+            } else {
+                "Pianta guida «${room.name}» attiva: fissa il 1° e il 2° angolo"
+            }
+            state.copy(scan = updated, statusBanner = banner)
         }
-        return true
+        return started
     }
 
     fun clearPlanGuide() {
@@ -803,6 +908,12 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
     fun dismissWallDiscrepancy() {
         _uiState.update { state ->
             state.copy(scan = state.scan.copy(pendingWallDiscrepancy = null))
+        }
+    }
+
+    fun redoLastCornerForDiscrepancy() {
+        _uiState.update { state ->
+            state.copy(scan = applyRedoLastCornerForDiscrepancy(state.scan))
         }
     }
 
@@ -833,15 +944,11 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 val closingAlert = s.planGuide?.let { guide ->
-                    val lastWallIdx = guide.orderedPlanCorners.lastIndex
-                    if (s.corners.size == guide.orderedPlanCorners.size &&
-                        lastWallIdx !in s.fromPlanCornerIndices &&
-                        0 !in s.fromPlanCornerIndices
-                    ) {
-                        PlanGuideAligner.checkWallDiscrepancy(guide.orderedPlanCorners, s.corners, lastWallIdx)
-                    } else {
-                        null
-                    }
+                    PlanGuideAligner.checkClosingWallDiscrepancy(
+                        orderedPlanCorners = guide.orderedPlanCorners,
+                        measuredCorners = s.corners,
+                        fromPlanCornerIndices = s.fromPlanCornerIndices
+                    )
                 }
                 return@update state.copy(
                     scan = s.copy(
@@ -854,18 +961,10 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
             keptAnchor = true
             val nextRaw = s.rawAnchorCorners + rawPoint
             val nextCorners = rebuildCornersFromAnchors(nextRaw, s.snap90Enabled)
-            // Check latest measured wall against plan guide (including the 1st wall as soon as corner #2 is fixed!)
+            // Check latest open wall (wallIdx <= n - 2): length (> 20 cm), signed turn (> 20° from corner #3),
+            // or extra corner beyond the plan's corner count («La pianta ha N angoli, questo è in più»).
             val wallAlert = s.planGuide?.let { guide ->
-                if (nextCorners.size >= 2) {
-                    val wallIdx = nextCorners.size - 2
-                    if (wallIdx < guide.orderedPlanCorners.size) {
-                        PlanGuideAligner.checkWallDiscrepancy(guide.orderedPlanCorners, nextCorners, wallIdx)
-                    } else {
-                        null
-                    }
-                } else {
-                    null
-                }
+                PlanGuideAligner.checkOpenWallDiscrepancy(guide.orderedPlanCorners, nextCorners)
             }
             state.copy(
                 scan = s.copy(
@@ -896,26 +995,20 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
 
             val wallAlert = if (!markFromPlan) {
                 s.planGuide?.let { guide ->
-                    val latestWallIdx = nextCorners.size - 2
-                    val latestAlert = if (latestWallIdx in guide.orderedPlanCorners.indices) {
-                        PlanGuideAligner.checkWallDiscrepancy(guide.orderedPlanCorners, nextCorners, latestWallIdx)
-                    } else {
-                        null
-                    }
-                    val closingAlert = if (closeAfter &&
-                        nextCorners.size == guide.orderedPlanCorners.size &&
-                        guide.orderedPlanCorners.lastIndex !in nextFromPlan &&
-                        0 !in nextFromPlan
-                    ) {
-                        PlanGuideAligner.checkWallDiscrepancy(
-                            guide.orderedPlanCorners,
-                            nextCorners,
-                            guide.orderedPlanCorners.lastIndex
+                    val openAlert = PlanGuideAligner.checkOpenWallDiscrepancy(
+                        orderedPlanCorners = guide.orderedPlanCorners,
+                        measuredCorners = nextCorners
+                    )
+                    val closingAlert = if (closeAfter) {
+                        PlanGuideAligner.checkClosingWallDiscrepancy(
+                            orderedPlanCorners = guide.orderedPlanCorners,
+                            measuredCorners = nextCorners,
+                            fromPlanCornerIndices = nextFromPlan
                         )
                     } else {
                         null
                     }
-                    latestAlert ?: closingAlert
+                    openAlert ?: closingAlert
                 }
             } else {
                 null
@@ -1093,15 +1186,11 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             val closingAlert = s.planGuide?.let { guide ->
-                val lastWallIdx = guide.orderedPlanCorners.lastIndex
-                if (s.corners.size == guide.orderedPlanCorners.size &&
-                    lastWallIdx !in s.fromPlanCornerIndices &&
-                    0 !in s.fromPlanCornerIndices
-                ) {
-                    PlanGuideAligner.checkWallDiscrepancy(guide.orderedPlanCorners, s.corners, lastWallIdx)
-                } else {
-                    null
-                }
+                PlanGuideAligner.checkClosingWallDiscrepancy(
+                    orderedPlanCorners = guide.orderedPlanCorners,
+                    measuredCorners = s.corners,
+                    fromPlanCornerIndices = s.fromPlanCornerIndices
+                )
             }
             state.copy(
                 scan = s.copy(

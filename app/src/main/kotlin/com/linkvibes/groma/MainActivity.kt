@@ -219,6 +219,7 @@ private fun RoomScanApp(
                     onStartPlanGuide = viewModel::startPlanGuide,
                     onClearPlanGuide = viewModel::clearPlanGuide,
                     onDismissWallDiscrepancy = viewModel::dismissWallDiscrepancy,
+                    onRedoLastCornerForDiscrepancy = viewModel::redoLastCornerForDiscrepancy,
                     onShowMessage = viewModel::showTransientMessage,
                     onSaveRoom = { override -> viewModel.saveScannedRoom(override) },
                     onExitArScanner = { viewModel.selectTab(AppTab.PROJECTS) }

@@ -970,4 +970,27 @@ class ArScanPolicyTest {
         )
         assertNull("Room within 5° must not prompt squaring", evaluateNearlyOrthoSaveCheck(crispRoom))
     }
+
+    @Test
+    fun nearlyOrthoSaveCheck_reviewPoint3Example_doesNotOfferSquareUpWhenClosingStaysSkewed() {
+        // Exact review example #3: (1,3) (1,1) (4,1.1) (4,4) (0,4) (0,0)
+        // After squareUpRoomTo90 the closing wall (0,0)->(1,3) remains 18.43° off!
+        // Must still warn, but squaredCorners MUST be null so «Raddrizza a 90°» is NOT offered.
+        val example = listOf(
+            Point2D(1f, 3f),
+            Point2D(1f, 1f),
+            Point2D(4f, 1.1f),
+            Point2D(4f, 4f),
+            Point2D(0f, 4f),
+            Point2D(0f, 0f)
+        )
+        val check = evaluateNearlyOrthoSaveCheck(example)
+        assertNotNull("Must still trigger closing-wall warning", check)
+        assertEquals(18.43f, check!!.maxWallDeviationDeg, 0.5f)
+        assertNull(
+            "Must NOT offer «Raddrizza a 90°» when any squared wall (closing included) still exceeds 1°",
+            check.squaredCorners
+        )
+        assertEquals(0f, check.maxCornerShiftMeters, 0.001f)
+    }
 }

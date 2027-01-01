@@ -1,13 +1,23 @@
 package com.linkvibes.groma
 
+import com.linkvibes.groma.ar.GuideMode
 import com.linkvibes.groma.data.ProjectRepository
 import com.linkvibes.groma.domain.geometry.PlanGuideAligner
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.geometry.RoomMeshBuilder
 import com.linkvibes.groma.domain.model.HouseProject
+import com.linkvibes.groma.domain.model.Opening
+import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
 import com.linkvibes.groma.domain.model.RoomModel
 import com.linkvibes.groma.domain.model.UnitSystem
+import com.linkvibes.groma.ui.viewmodel.ActivePlanGuideState
+import com.linkvibes.groma.ui.viewmodel.ActiveScanState
+import com.linkvibes.groma.ui.viewmodel.ScannerMode
+import com.linkvibes.groma.ui.viewmodel.applyRedoLastCornerForDiscrepancy
+import com.linkvibes.groma.ui.viewmodel.applySelectScannerMode
+import com.linkvibes.groma.ui.viewmodel.applyStartPlanGuide
+import com.linkvibes.groma.ui.viewmodel.resetScanAfterArInterruption
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -216,9 +226,11 @@ class PlanGuideAlignerTest {
         )
         assertNotNull("Wrong 1st wall MUST warn immediately as soon as 2nd corner is fixed", alert)
         assertEquals(0, alert!!.wallIndex)
-        assertEquals(4.05f, alert.planLengthMeters, 0.005f)
-        assertEquals(2.31f, alert.measuredLengthMeters, 0.005f)
-        assertEquals(-1.74f, alert.diffMeters, 0.005f)
+        assertTrue(alert.lengthExceedsTolerance)
+        assertFalse(alert.turnExceedsTolerance)
+        assertEquals(4.05f, alert.planLengthMeters!!, 0.005f)
+        assertEquals(2.31f, alert.measuredLengthMeters!!, 0.005f)
+        assertEquals(-1.74f, alert.diffMeters!!, 0.005f)
         assertEquals("pianta 4,05 · rilevata 2,31", alert.formattedComparisonIt)
 
         // Measurement ALWAYS wins: alignment stays strictly unscaled (plan wall 0 stays 4.05 m!)
@@ -339,5 +351,227 @@ class PlanGuideAlignerTest {
                 assertEquals(world[i].y, aligned.alignedPlanCorners[i].y, 0.002f)
             }
         }
+    }
+
+    @Test
+    fun mirroredLAndU_bothDirections_triggerSignedTurnAlertAtCorner3AndFlagFinalTable() {
+        val shapes = listOf("L-Shape" to lShape6, "U-Shape" to uShape8)
+        for ((label, shape) in shapes) {
+            val n = shape.size
+            for (secondIdx in listOf(1, n - 1)) {
+                val dirLabel = if (secondIdx == 1) "+1" else "-1"
+                val orderedPlan = PlanGuideAligner.orderPlanCorners(shape, startIndex = 0, secondIndex = secondIdx)!!
+
+                // Mirror the room across the X-axis (y -> -y) and apply an arbitrary ARCore rotation + translation:
+                // EVERY wall length is identical (0.00 m length diff), yet every turn has opposite sign!
+                val mirroredBase = orderedPlan.map { Point2D(it.x, -it.y) }
+                val mirroredWorld = rigidTransform(mirroredBase, angleDeg = 27.0, tx = 1.2f, ty = -0.7f)
+
+                // Corner 2 (1st wall): same length -> no alert yet (no previous turn)
+                assertNull(
+                    "$label ($dirLabel) wall 0 has identical length and no turn yet",
+                    PlanGuideAligner.checkOpenWallDiscrepancy(orderedPlan, mirroredWorld.take(2))
+                )
+
+                // Corner 3 (2nd wall): exact same length (diff == 0.00), OPPOSITE signed turn (180° diff > 20°) -> MUST warn!
+                val alert3 = PlanGuideAligner.checkOpenWallDiscrepancy(orderedPlan, mirroredWorld.take(3))
+                assertNotNull("$label ($dirLabel) mirrored room MUST alert at corner #3", alert3)
+                assertFalse("$label ($dirLabel) length matches", alert3!!.lengthExceedsTolerance)
+                assertTrue("$label ($dirLabel) signed turn differs", alert3.turnExceedsTolerance)
+                assertEquals(PlanGuideAligner.TURN_MISMATCH_WARNING_IT, alert3.turnWarningMessageIt)
+                assertEquals(180f, alert3.turnDiffDeg!!, 1.0f)
+
+                // Final comparison table MUST flag walls with mismatched turn even when all length diffs are 0.00 m
+                val table = PlanGuideAligner.buildWallComparisonTable(
+                    orderedPlanCorners = orderedPlan,
+                    measuredCorners = mirroredWorld,
+                    isMeasuredClosed = true
+                )
+                assertEquals(n, table.size)
+                assertTrue(
+                    "$label ($dirLabel) all walls on mirrored closed polygon must be flagged hasTurnMismatch",
+                    table.all { it.hasTurnMismatch }
+                )
+                table.forEach { row ->
+                    assertEquals(0.0f, row.diffMeters!!, 0.01f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun singleWallOffBy50Cm_notMirrored_warnsOnlyOnceInsteadOfEverySubsequentCorner() {
+        // Plan is 4.05 x 3.10 m; real room is 4.55 x 3.10 m (wall 0 is +50 cm longer, wall 2 is +50 cm longer,
+        // walls 1 & 3 are exact 3.10 m; turns are all +90°).
+        // Even better: L-shape where ONLY wall 0 is shifted +50 cm (extending right side outward so wall 0 is +50 cm,
+        // wall 1..3 keep exact lengths, wall 4 compensates or check corners 1..4)!
+        val plan = listOf(
+            Point2D(0f, 0f),
+            Point2D(4.00f, 0f),
+            Point2D(4.00f, 2.00f),
+            Point2D(2.00f, 2.00f),
+            Point2D(2.00f, 4.00f),
+            Point2D(0f, 4.00f)
+        )
+        // Wall 0 is 4.50 m (+50 cm), walls 1, 2, 3 all keep EXACT plan lengths (2.00, 2.00, 2.00) and exact 90° turns!
+        val measured = listOf(
+            Point2D(0f, 0f),
+            Point2D(4.50f, 0f), // wall 0: +50 cm -> alerts ONCE
+            Point2D(4.50f, 2.00f), // wall 1: 2.00 m exact, +90° turn exact -> NO alert!
+            Point2D(2.50f, 2.00f), // wall 2: 2.00 m exact, +90° turn exact -> NO alert!
+            Point2D(2.50f, 4.00f)  // wall 3: 2.00 m exact, -90° turn exact -> NO alert!
+        )
+        assertNotNull("Wall 0 (+50 cm) must warn", PlanGuideAligner.checkOpenWallDiscrepancy(plan, measured.take(2)))
+        assertNull("Wall 1 must NOT re-warn", PlanGuideAligner.checkOpenWallDiscrepancy(plan, measured.take(3)))
+        assertNull("Wall 2 must NOT re-warn", PlanGuideAligner.checkOpenWallDiscrepancy(plan, measured.take(4)))
+        assertNull("Wall 3 must NOT re-warn", PlanGuideAligner.checkOpenWallDiscrepancy(plan, measured.take(5)))
+    }
+
+    @Test
+    fun startPlanGuide_withExistingCorners_supportsKeepOrRestartAndPreservesOnInvalidPick() {
+        val room = RoomModel(id = "r-plan", name = "Soggiorno", corners = rectangle4x3)
+        val existingCorners = listOf(
+            Point2D(0f, 0f),
+            Point2D(4.05f, 0f),
+            Point2D(4.05f, 3.10f)
+        )
+        val existingOpening = Opening(wallIndex = 0, type = OpeningType.DOOR, offsetFromStartMeters = 1.0f)
+        val scan = ActiveScanState(
+            mode = ScannerMode.ARCORE,
+            guideMode = GuideMode.FREE,
+            corners = existingCorners,
+            rawAnchorCorners = existingCorners,
+            openings = listOf(existingOpening),
+            arCornerCount = 3
+        )
+
+        // Invalid non-adjacent pick (0 -> 2) returns null and never touches existing corners
+        assertNull(applyStartPlanGuide(scan, room, startCornerIdx = 0, secondCornerIdx = 2, keepExistingCorners = false))
+
+        // Choice 1: «Tieni gli angoli già fissati» keeps all 3 corners & openings and attaches guide
+        val kept = applyStartPlanGuide(scan, room, startCornerIdx = 0, secondCornerIdx = 1, keepExistingCorners = true)
+        assertNotNull(kept)
+        assertEquals(existingCorners, kept!!.corners)
+        assertEquals(existingCorners, kept.rawAnchorCorners)
+        assertEquals(1, kept.openings.size)
+        assertEquals(3, kept.arCornerCount)
+        assertEquals("Soggiorno", kept.planGuide?.sourceRoomName)
+        assertEquals(GuideMode.FREE, kept.guideMode)
+
+        // Choice 2: «Ricomincia» clears corners & openings and attaches guide
+        val restarted = applyStartPlanGuide(scan, room, startCornerIdx = 0, secondCornerIdx = 1, keepExistingCorners = false)
+        assertNotNull(restarted)
+        assertTrue(restarted!!.corners.isEmpty())
+        assertTrue(restarted.rawAnchorCorners.isEmpty())
+        assertTrue(restarted.openings.isEmpty())
+        assertEquals(0, restarted.arCornerCount)
+        assertEquals("Soggiorno", restarted.planGuide?.sourceRoomName)
+        assertEquals(GuideMode.FREE, restarted.guideMode)
+    }
+
+    @Test
+    fun interruptionInLiberoWithActivePlanGuide_preservesGuideModeAndPlanGuide() {
+        val activeGuide = ActivePlanGuideState(
+            sourceRoomId = "r1",
+            sourceRoomName = "Cucina",
+            orderedPlanCorners = rectangle4x3
+        )
+        val inProgress = ActiveScanState(
+            mode = ScannerMode.ARCORE,
+            guideMode = GuideMode.FREE,
+            corners = listOf(Point2D(0f, 0f), Point2D(4.05f, 0f)),
+            rawAnchorCorners = listOf(Point2D(0f, 0f), Point2D(4.05f, 0f)),
+            arSessionId = 10L,
+            arCornerCount = 2,
+            planGuide = activeGuide,
+            fromPlanCornerIndices = setOf(1)
+        )
+
+        // Session closed interruption -> clears AR corners/anchors, preserves Libero + planGuide!
+        val afterClose = resetScanAfterArInterruption(inProgress, nextRoomName = "Stanza 2", newSessionId = null)
+        assertTrue(afterClose.corners.isEmpty())
+        assertTrue(afterClose.rawAnchorCorners.isEmpty())
+        assertTrue(afterClose.fromPlanCornerIndices.isEmpty())
+        assertEquals(GuideMode.FREE, afterClose.guideMode)
+        assertEquals(activeGuide, afterClose.planGuide)
+
+        // Session recreated interruption -> clears AR corners, sets new sessionId, preserves Libero + planGuide!
+        val afterRestart = resetScanAfterArInterruption(inProgress, nextRoomName = "Stanza 2", newSessionId = 11L)
+        assertEquals(11L, afterRestart.arSessionId)
+        assertEquals(GuideMode.FREE, afterRestart.guideMode)
+        assertEquals(activeGuide, afterRestart.planGuide)
+
+        // Switching scanner mode Manual <-> ARCore -> preserves guideMode (Libero)
+        val switchedToManual = applySelectScannerMode(inProgress, nextRoomName = "Stanza 2", mode = ScannerMode.MANUAL)
+        assertEquals(ScannerMode.MANUAL, switchedToManual.mode)
+        assertEquals(GuideMode.FREE, switchedToManual.guideMode)
+        val switchedBackToAr = applySelectScannerMode(switchedToManual, nextRoomName = "Stanza 2", mode = ScannerMode.ARCORE)
+        assertEquals(ScannerMode.ARCORE, switchedBackToAr.mode)
+        assertEquals(GuideMode.FREE, switchedBackToAr.guideMode)
+    }
+
+    @Test
+    fun redoLastCornerForDiscrepancy_whenRoomClosed_unclosesAndRemovesLastCornerAndAnchor() {
+        val corners = listOf(
+            Point2D(0f, 0f),
+            Point2D(4.05f, 0f),
+            Point2D(4.05f, 3.10f),
+            Point2D(0.00f, 3.60f) // closing wall = 3.60 m vs plan 3.10 m (+50 cm > 20 cm)
+        )
+        val closingAlert = PlanGuideAligner.checkClosingWallDiscrepancy(rectangle4x3, corners)
+        assertNotNull("Closing wall discrepancy must fire", closingAlert)
+        assertTrue(closingAlert!!.lengthExceedsTolerance)
+        assertEquals("pianta 3,10 · rilevata 3,60", closingAlert.formattedComparisonIt)
+
+        val closedScan = ActiveScanState(
+            mode = ScannerMode.ARCORE,
+            guideMode = GuideMode.FREE,
+            corners = corners,
+            rawAnchorCorners = corners,
+            isClosed = true,
+            arCornerCount = 4,
+            fromPlanCornerIndices = setOf(3),
+            pendingWallDiscrepancy = closingAlert
+        )
+
+        val afterRedo = applyRedoLastCornerForDiscrepancy(closedScan)
+        assertFalse("Room MUST be reopened", afterRedo.isClosed)
+        assertEquals("Last corner MUST be removed", 3, afterRedo.corners.size)
+        assertEquals("Last raw anchor MUST be removed", 3, afterRedo.rawAnchorCorners.size)
+        assertEquals(3, afterRedo.arCornerCount)
+        assertTrue("fromPlan index 3 MUST be pruned", afterRedo.fromPlanCornerIndices.isEmpty())
+        assertNull("Alert MUST be cleared", afterRedo.pendingWallDiscrepancy)
+    }
+
+    @Test
+    fun extraCornerBeyondPlan_capsWallIndexAtNMinus2AndReportsExtraCornerMessage() {
+        // 4-corner plan (n = 4, valid open walls are 0, 1, 2 -> max wallIdx = n - 2 = 2)
+        // User places 5 corners (wallIdx = 3 > 2): must NOT check closing wall 3->0!
+        val fiveMeasured = listOf(
+            Point2D(0.00f, 0.00f),
+            Point2D(4.05f, 0.00f),
+            Point2D(4.05f, 3.10f),
+            Point2D(0.00f, 3.10f),
+            Point2D(0.00f, 1.50f) // 5th corner (extra!)
+        )
+        val extraAlert = PlanGuideAligner.checkOpenWallDiscrepancy(rectangle4x3, fiveMeasured)
+        assertNotNull("5th corner on 4-corner plan MUST emit extra-corner alert", extraAlert)
+        assertTrue(extraAlert!!.isExtraCorner)
+        assertEquals(4, extraAlert.extraCornerPlanCount)
+        assertEquals("La pianta ha 4 angoli, questo è in più", extraAlert.extraCornerMessageIt)
+        assertFalse("Must NOT treat extra wall as length mismatch against closing wall", extraAlert.lengthExceedsTolerance)
+        assertFalse("Must NOT treat extra wall as turn mismatch against closing wall", extraAlert.turnExceedsTolerance)
+        assertNull(extraAlert.formattedComparisonIt)
+
+        // Direct checkWallDiscrepancy with isClosingWall = false and wallIndex = 3 (> n - 2) also caps safely
+        val directExtra = PlanGuideAligner.checkWallDiscrepancy(
+            orderedPlanCorners = rectangle4x3,
+            measuredCorners = fiveMeasured,
+            wallIndex = 3,
+            isClosingWall = false
+        )
+        assertNotNull(directExtra)
+        assertTrue(directExtra!!.isExtraCorner)
+        assertEquals("La pianta ha 4 angoli, questo è in più", directExtra.extraCornerMessageIt)
     }
 }

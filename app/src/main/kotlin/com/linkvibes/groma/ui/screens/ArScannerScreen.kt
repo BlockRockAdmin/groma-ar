@@ -184,9 +184,10 @@ fun ArScannerScreen(
     onToggleFloorPlanVisibility: () -> Unit,
     onSetFloorPlanOpacity: (Float) -> Unit,
     onRemoveManualFloorPlan: () -> Unit,
-    onStartPlanGuide: (RoomModel, Int, Int) -> Boolean,
+    onStartPlanGuide: (RoomModel, Int, Int, Boolean) -> Boolean,
     onClearPlanGuide: () -> Unit,
     onDismissWallDiscrepancy: () -> Unit,
+    onRedoLastCornerForDiscrepancy: () -> Unit,
     onShowMessage: (String) -> Unit,
     onSaveRoom: (List<Point2D>?) -> Boolean,
     onExitArScanner: () -> Unit
@@ -237,6 +238,7 @@ fun ArScannerScreen(
                 onStartPlanGuide = onStartPlanGuide,
                 onClearPlanGuide = onClearPlanGuide,
                 onDismissWallDiscrepancy = onDismissWallDiscrepancy,
+                onRedoLastCornerForDiscrepancy = onRedoLastCornerForDiscrepancy,
                 onSaveRoom = onSaveRoom,
                 onExitArScanner = onExitArScanner
             )
@@ -371,6 +373,12 @@ private data class PendingAutoApply(
     val closePerimeter: Boolean
 )
 
+private data class PendingPlanGuideStart(
+    val room: RoomModel,
+    val startIdx: Int,
+    val secondIdx: Int
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LiveArCoreScannerContent(
@@ -393,9 +401,10 @@ private fun LiveArCoreScannerContent(
     onSelectGuideMode: (GuideMode) -> Unit,
     onSelectMode: (ScannerMode) -> Unit,
     onSetCeilingHeight: (Float) -> Unit,
-    onStartPlanGuide: (RoomModel, Int, Int) -> Boolean,
+    onStartPlanGuide: (RoomModel, Int, Int, Boolean) -> Boolean,
     onClearPlanGuide: () -> Unit,
     onDismissWallDiscrepancy: () -> Unit,
+    onRedoLastCornerForDiscrepancy: () -> Unit,
     onSaveRoom: (List<Point2D>?) -> Boolean,
     onExitArScanner: () -> Unit
 ) {
@@ -418,6 +427,7 @@ private fun LiveArCoreScannerContent(
     var realigningCornerIdx by remember { mutableStateOf<Int?>(null) }
     var pendingNearlyOrthoSave by remember { mutableStateOf<NearlyOrthoSaveCheck?>(null) }
     var showPlanGuidePicker by remember { mutableStateOf(false) }
+    var pendingPlanGuideStart by remember { mutableStateOf<PendingPlanGuideStart?>(null) }
     var showLivePlanComparison by remember { mutableStateOf(false) }
 
     val availableGuideRooms = remember(state.activeProject?.rooms) {
@@ -2042,8 +2052,8 @@ private fun LiveArCoreScannerContent(
                             text = if (canSquare) {
                                 "Almeno una parete devia di ${check.maxWallDeviationDeg.roundToInt()}° rispetto agli assi della 1ª parete."
                             } else {
-                                "La stanza non si chiude a 90°: controlla il 1° angolo " +
-                                    "(parete di chiusura fuori asse di ${check.maxWallDeviationDeg.roundToInt()}°)."
+                                "La stanza non si chiude a 90°: ricontrolla il 1° angolo " +
+                                    "(parete fuori asse di ${check.maxWallDeviationDeg.roundToInt()}°)."
                             }
                         )
                         if (canSquare) {
@@ -2097,33 +2107,61 @@ private fun LiveArCoreScannerContent(
             )
         }
 
-        // Tappa B Point #6: Discrepancy > 20 cm warning («pianta 4,05 · rilevata 2,31»)
+        // Tappa B: Length (> 20 cm), signed turn (> 20°), or extra corner beyond plan warning
         scan.pendingWallDiscrepancy?.let { alert ->
+            val dialogTitle = when {
+                alert.isExtraCorner -> "Angolo in più rispetto alla pianta"
+                alert.turnExceedsTolerance -> "Svolta diversa dalla pianta (P${alert.wallIndex + 1})"
+                else -> "Scarto parete ${alert.wallIndex + 1} (> 20 cm)"
+            }
             AlertDialog(
                 onDismissRequest = onDismissWallDiscrepancy,
-                title = { Text("Scarto parete ${alert.wallIndex + 1} (> 20 cm)") },
+                title = { Text(dialogTitle) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        alert.extraCornerMessageIt?.let { extraMsg ->
+                            Text(
+                                text = extraMsg,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFD97706)
+                            )
+                        }
+                        alert.turnWarningMessageIt?.let { turnMsg ->
+                            Text(
+                                text = turnMsg,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFDC2626)
+                            )
+                        }
+                        alert.formattedComparisonIt?.takeIf { alert.lengthExceedsTolerance }?.let { comparison ->
+                            Text(
+                                text = comparison,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFD97706)
+                            )
+                            alert.diffMeters?.let { diff ->
+                                Text(
+                                    text = "Differenza ${PlanGuideAligner.formatSignedDiffComma(diff)} (> 20 cm).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.inkSecondary
+                                )
+                            }
+                        }
                         Text(
-                            text = alert.formattedComparisonIt,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFD97706)
-                        )
-                        Text(
-                            text = "Differenza ${PlanGuideAligner.formatSignedDiffComma(alert.diffMeters)}. " +
-                                "La misura vince sempre sulla pianta: vuoi rifare l'angolo o tenere la misura rilevata?"
+                            text = "La misura vince sempre sulla pianta: vuoi rifare l'angolo o tenere la misura rilevata?"
                         )
                     }
                 },
                 confirmButton = {
                     Button(
                         onClick = {
-                            if (!scan.isClosed && scan.corners.isNotEmpty()) {
+                            if (scan.corners.isNotEmpty()) {
                                 commandBus.requestUndoLastAnchor()
                             }
-                            onUndo()
-                            onDismissWallDiscrepancy()
+                            onRedoLastCornerForDiscrepancy()
                         }
                     ) {
                         Text("Rifai l'angolo")
@@ -2142,11 +2180,67 @@ private fun LiveArCoreScannerContent(
             PlanGuidePickerDialog(
                 rooms = availableGuideRooms,
                 unitSystem = state.unitSystem,
+                existingCornersCount = scan.corners.size,
                 onDismiss = { showPlanGuidePicker = false },
                 onConfirm = { room, sIdx, secIdx ->
-                    commandBus.requestClearAnchors()
-                    if (onStartPlanGuide(room, sIdx, secIdx)) {
+                    if (scan.corners.isNotEmpty()) {
                         showPlanGuidePicker = false
+                        pendingPlanGuideStart = PendingPlanGuideStart(room, sIdx, secIdx)
+                    } else if (onStartPlanGuide(room, sIdx, secIdx, false)) {
+                        commandBus.requestClearAnchors()
+                        showPlanGuidePicker = false
+                    }
+                }
+            )
+        }
+
+        // Confirmation when starting plan guide while corners are already pinned
+        pendingPlanGuideStart?.let { pending ->
+            AlertDialog(
+                onDismissRequest = { pendingPlanGuideStart = null },
+                title = { Text("Hai già ${scan.corners.size} angoli fissati") },
+                text = {
+                    Text(
+                        text = "Vuoi mantenere gli angoli già fissati oppure ricominciare da zero? " +
+                            "Se li tieni, l'allineamento abbina per indice: il 1° e il 2° angolo scelti sulla pianta devono corrispondere ai primi due già fissati."
+                    )
+                },
+                confirmButton = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (onStartPlanGuide(pending.room, pending.startIdx, pending.secondIdx, true)) {
+                                    pendingPlanGuideStart = null
+                                }
+                            }
+                        ) {
+                            Text("Tieni gli angoli già fissati")
+                        }
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFD97706),
+                                contentColor = Color.White
+                            ),
+                            onClick = {
+                                if (onStartPlanGuide(pending.room, pending.startIdx, pending.secondIdx, false)) {
+                                    commandBus.requestClearAnchors()
+                                    pendingPlanGuideStart = null
+                                }
+                            }
+                        ) {
+                            Text("Ricomincia")
+                        }
+                        TextButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { pendingPlanGuideStart = null }
+                        ) {
+                            Text("Annulla")
+                        }
                     }
                 }
             )

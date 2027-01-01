@@ -88,6 +88,7 @@ val FromPlanCornerColor = Color(0xFFD946EF)
 fun PlanGuidePickerDialog(
     rooms: List<RoomModel>,
     unitSystem: UnitSystem,
+    existingCornersCount: Int = 0,
     onDismiss: () -> Unit,
     onConfirm: (room: RoomModel, startIdx: Int, secondIdx: Int) -> Unit
 ) {
@@ -223,6 +224,8 @@ fun PlanGuidePickerDialog(
                     // Step instruction pill
                     val stepMessage = when {
                         selectionHint != null -> selectionHint!!
+                        startIdx == null && existingCornersCount > 0 ->
+                            "1. Tocca l'angolo di partenza (se tieni i $existingCornersCount angoli già fissati, scegli gli stessi 1° e 2° da cui sei partito)"
                         startIdx == null -> "1. Tocca l'angolo di partenza (1° angolo da cui inizi il rilievo)"
                         secondIdx == null -> "2. Ora tocca uno dei due angoli adiacenti per scegliere parete e verso"
                         else -> "Pronto! Segui la freccia verde 1 → 2 sul pavimento (funziona in 90°, Dritto e Libero)."
@@ -502,6 +505,7 @@ fun PlanComparisonDialog(
 ) {
     val palette = SpatialColors.current
     val hasFromPlan = summary.rows.any { it.usesFromPlanCorner }
+    val hasTurnMismatch = summary.rows.any { it.hasTurnMismatch }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -539,6 +543,23 @@ fun PlanComparisonDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (hasTurnMismatch) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0x1FEF4444),
+                        border = BorderStroke(0.8.dp, Color(0xFFEF4444))
+                    ) {
+                        Text(
+                            text = PlanGuideAligner.TURN_MISMATCH_WARNING_IT,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFDC2626),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+
                 // Header row
                 Row(
                     modifier = Modifier
@@ -684,9 +705,17 @@ private fun PlanComparisonRowItem(row: PlanWallComparisonRow) {
             Text(
                 text = "P${row.wallIndex + 1}",
                 style = MaterialTheme.typography.labelMedium,
-                color = palette.inkPrimary,
+                color = if (row.hasTurnMismatch) Color(0xFFDC2626) else palette.inkPrimary,
                 fontWeight = FontWeight.SemiBold
             )
+            if (row.hasTurnMismatch) {
+                Text(
+                    text = "svolta ≠",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFDC2626),
+                    fontWeight = FontWeight.Bold
+                )
+            }
             if (row.usesFromPlanCorner) {
                 Text(
                     text = "da pianta",
