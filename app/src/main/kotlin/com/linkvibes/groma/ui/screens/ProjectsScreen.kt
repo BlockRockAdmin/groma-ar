@@ -99,6 +99,7 @@ fun ProjectsScreen(
     val palette = SpatialColors.current
     val activeProject = state.activeProject
     var showNewProjectDialog by remember { mutableStateOf(false) }
+    var pendingDeleteRoom by remember { mutableStateOf<RoomModel?>(null) }
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     LazyColumn(
@@ -372,7 +373,7 @@ fun ProjectsScreen(
                             unitSystem = state.unitSystem,
                             onOpen2D = { onSelectRoom(room.id, AppTab.FLOORPLAN) },
                             onOpen3D = { onSelectRoom(room.id, AppTab.VIEWER_3D) },
-                            onDelete = { onDeleteRoom(room.id) }
+                            onDelete = { pendingDeleteRoom = room }
                         )
                     }
                 }
@@ -393,6 +394,41 @@ fun ProjectsScreen(
             onConfirm = { name, sub ->
                 showNewProjectDialog = false
                 onCreateProject(name, sub)
+            }
+        )
+    }
+
+    pendingDeleteRoom?.let { roomToDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteRoom = null },
+            containerColor = palette.surfacePure,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Eliminare \"${roomToDelete.name}\"?", color = palette.inkPrimary) },
+            text = {
+                Text(
+                    text = "La stanza \"${roomToDelete.name}\" verrà rimossa dal progetto corrente.",
+                    color = palette.inkSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteRoom(roomToDelete.id)
+                        pendingDeleteRoom = null
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFEF4444),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Elimina")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteRoom = null }) {
+                    Text("Annulla", color = palette.inkSecondary)
+                }
             }
         )
     }

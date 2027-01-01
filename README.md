@@ -28,7 +28,8 @@ Le schermate mostrano l'appartamento di esempio incluso nell'app, non un rilievo
 - **Sessione ARCore reale:** fotocamera OpenGL ES nativa (`ArCoreCameraView`) con veri `Anchor` ARCore aggiornati a ogni frame per compensare le derive di tracciamento e `DepthMode.DISABLED` per la massima stabilità su dispositivi Android.
 - **Filtro quota pavimento (±5 cm):** `FloorPlanePolicy` accetta solo il piano orizzontale più basso tracciato per il 1° angolo e punti entro ±5 cm per gli angoli successivi, scartando tavoli, letti e ripiani rialzati.
 - **Guida 90° in pianta (attiva di default, riferita alla 1ª parete):** dal 3° angolo in poi il punto è calcolato direttamente in pianta `(x, z)` sulla retta guida perpendicolare (`90°`) o parallela (`Dritto`) alla parete precedente, alla quota bloccata del pavimento — basta mirare lo spigolo visibile **sopra i mobili** senza bisogno del pavimento scoperto e senza blocco parete. Disegna la retta guida verde a terra, il filo a piombo verticale laser (2,2 m) e la lunghezza della parete in tempo reale; se la mira è quasi parallela alla guida (`|k| < sin 20°`), avvisa di spostarsi lateralmente.
-- **«Scrivi misura» e «Chiudi a 90°»:** inserimento diretto della lunghezza presa col metro sulla guida attiva (supporta `,` e `.`) e chiusura automatica a 90° dell'ultimo angolo mancante su rettangoli, stanze a L e stanze a U.
+- **«Scrivi misura» e «Chiudi a 90°»:** inserimento diretto della lunghezza presa col metro sulla guida attiva (supporta `,` e `.`) e chiusura automatica a 90° dell'ultimo angolo mancante su rettangoli, stanze a L e stanze a U. Quando «Chiudi a 90°» non è disponibile resta visibile spento con il motivo (es. *«Ultima parete parallela alla 1ª»*): in quel caso basta fissare un'altra parete a 90° con la Guida o *Scrivi misura* finché si abilita, oppure chiudere sul 1° angolo verde o ripartire da un angolo precedente.
+- **Controllo chiusura a 90° prima del salvataggio:** in modalità 90°, se la parete di chiusura devia oltre 5° dagli assi della 1ª parete, appare l'avviso *«La stanza non si chiude a 90°: controlla il 1° angolo»* con scelta tra **Torna al rilievo** e **Salva comunque**.
 - **Tocco sugli angoli fissati (`1, 2, 3…`):** **«Riparti da qui»** (elimina gli angoli successivi) e **«Riallinea»** (rimira lo stesso spigolo dopo una perdita di tracciamento per traslare tutti gli ancoraggi dello scarto).
 - **Rilevamento automatico pareti + «Unisci»:** memoria persistente delle pareti verticali con possibilità di unire gli angoli auto a quelli manuali nell'ordine corretto del perimetro (conservando gli infissi e bloccando auto-intersezioni), con avviso esplicito sugli armadi a tutta parete.
 - **Giroscopio anti-strappo e menu singolo:** `GyroMotionGuard` avvisa in caso di rotazioni brusche; con lo scanner ARCore aperto la barra inferiore di navigazione è nascosta e si esce dalla **`X`** in alto a sinistra (con conferma se ci sono angoli non salvati).
@@ -46,7 +47,9 @@ Le schermate mostrano l'appartamento di esempio incluso nell'app, non un rilievo
 
 ### 4. Modello 3D locale ed Esportazione 100% offline
 - **Visualizzatore 3D locale** (non in AR) con altezza soffitto impostata manualmente (`2,20–4,00 m`), 3 stili (*Maquette*, *Vetro Spatial*, *Schizzo CAD*), 3 inquadrature rapide (*Frontale*, *Isometrica*, *Dall'Alto*), toggle *Arredi*, *Soffitto* e *Orbita*.
-- **Esportazione locale tramite `FileProvider`** (Casa Intera o singola Stanza): **OBJ (3D)**, **SVG (2D con quote pareti)**, **Report Tecnico (.txt)** e **JSON**.
+- **Esportazione locale tramite `FileProvider`** (**Casa Intera** o **Solo `<nome stanza>`**): **OBJ (3D)**, **SVG (2D con quote pareti)**, **Report Tecnico (.txt)** e **JSON**.
+
+> **Nota sulla precisione:** le misure rilevate con GROMA sono **indicative** e vanno sempre verificate con il metro prima di ordinare mobili, infissi o eseguire lavori.
 
 ---
 
@@ -55,7 +58,7 @@ Le schermate mostrano l'appartamento di esempio incluso nell'app, non un rilievo
 | Area | Comando / Gesto | Azione |
 |---|---|---|
 | **Progetti** | Sole/Luna · `m²`/`ft²` · Esporta | Cambia tema chiaro/scuro GROMA, commuta unità metrico/imperiale, esporta offline |
-| **Progetti** | Nuova Casa · Carica Demo | Crea un nuovo immobile o carica l'appartamento demo (5 stanze · 73,8 m²) |
+| **Progetti** | Nuova Casa · Carica Demo · Cestino | Crea immobile, carica demo (5 stanze · 73,8 m²), elimina stanza con conferma del nome |
 | **Scanner AR** | `X` (alto sinistra) | Esce dallo scanner verso Progetti (chiede conferma se ci sono angoli) |
 | **Scanner AR** | `90°` \| `Dritto` \| `Libero` | Sceglie guida ortogonale in pianta (default), prolungamento dritto o hit-test/continuità libera |
 | **Scanner AR** | `Scrivi misura` · `Chiudi a 90°` | Inserisce una lunghezza esatta col metro sulla guida o chiude automaticamente l'angolo mancante |

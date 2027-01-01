@@ -12,6 +12,7 @@ import com.linkvibes.groma.ar.Guide90Solver
 import com.linkvibes.groma.ar.GuideMode
 import com.linkvibes.groma.ar.GuideRayResult
 import com.linkvibes.groma.ar.MergedCornerSlot
+import com.linkvibes.groma.ar.evaluateClosingWall90Deviation
 import com.linkvibes.groma.ar.mergeManualAndAutoCorners
 import com.linkvibes.groma.ar.rebuildCornersFromAnchors
 import com.linkvibes.groma.ar.shiftCornersForRealignment
@@ -789,5 +790,79 @@ class ArScanPolicyTest {
         assertEquals(1, ok.remappedOpenings.size)
         // Wall 0 in an open 4-corner chain must be within 0..2 (never closing edge 3!)
         assertTrue(ok.remappedOpenings[0].wallIndex in 0 until ok.mergedRawCorners.lastIndex)
+    }
+
+    @Test
+    fun closingWall90Deviation_warnsOver5DegreesAndAllowsCleanClosure() {
+        // Real Fold8-style 7-corner room: corners 2..7 are within 88°–92°, but corner 0 was slightly
+        // off so the closing wall (last -> first) skews ~15° from the 1st wall's axes!
+        val skewedClosing = listOf(
+            Point2D(0.0f, 0.0f),
+            Point2D(4.0f, 0.0f),
+            Point2D(4.0f, 2.0f),
+            Point2D(3.0f, 2.0f),
+            Point2D(3.0f, 3.0f),
+            Point2D(2.0f, 3.0f),
+            Point2D(0.80f, 3.0f) // closing wall (0.80, 3.0) -> (0, 0) deviates atan(0.8/3.0) ≈ 14.9°!
+        )
+        val devSkewed = evaluateClosingWall90Deviation(skewedClosing, maxDeviationDeg = 5.0f)
+        assertNotNull(devSkewed)
+        assertTrue("15° closing wall must trigger warning", devSkewed!!.exceedsTolerance)
+        assertEquals(14.93f, devSkewed.deviationDeg, 0.5f)
+
+        // Just over threshold (~6°): must warn
+        val justOver = listOf(
+            Point2D(0f, 0f),
+            Point2D(4f, 0f),
+            Point2D(4f, 3f),
+            Point2D(0.32f, 3f) // atan(0.32/3.0) ≈ 6.09°
+        )
+        val devOver = evaluateClosingWall90Deviation(justOver, maxDeviationDeg = 5.0f)!!
+        assertTrue("6° closing wall must warn", devOver.exceedsTolerance)
+
+        // Within threshold (~3°): must pass cleanly without warning
+        val withinTol = listOf(
+            Point2D(0f, 0f),
+            Point2D(4f, 0f),
+            Point2D(4f, 3f),
+            Point2D(0.15f, 3f) // atan(0.15/3.0) ≈ 2.86°
+        )
+        val devOk = evaluateClosingWall90Deviation(withinTol, maxDeviationDeg = 5.0f)!!
+        assertFalse("3° closing wall must not warn", devOk.exceedsTolerance)
+
+        // Rotated 12° rectangle with exact 90° closure: 0° deviation
+        val rad = 12.0 * PI / 180.0
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+        val rotRect = listOf(Point2D(0f, 0f), Point2D(4f, 0f), Point2D(4f, 3f), Point2D(0f, 3f))
+            .map { Point2D(it.x * c - it.y * s, it.x * s + it.y * c) }
+        val devRot = evaluateClosingWall90Deviation(rotRect, maxDeviationDeg = 5.0f)!!
+        assertFalse(devRot.exceedsTolerance)
+        assertEquals(0f, devRot.deviationDeg, 0.2f)
+    }
+
+    @Test
+    fun closeAt90Unavailable_reportsSpecificItalianReason() {
+        // Fewer than 3 corners
+        val twoCorners = Guide90Solver.computeCloseAt90(listOf(Point2D(0f, 0f), Point2D(4f, 0f)))
+        assertTrue(twoCorners is CloseAt90Result.Unavailable)
+        assertTrue((twoCorners as CloseAt90Result.Unavailable).reasonIt.contains("3 angoli"))
+
+        // Last wall parallel to first wall and NOT aligned with c0 (e.g. L-shape halfway done)
+        val parallelLast = Guide90Solver.computeCloseAt90(
+            listOf(Point2D(0f, 0f), Point2D(5f, 0f), Point2D(5f, 2f), Point2D(3f, 2f))
+        )
+        assertTrue(parallelLast is CloseAt90Result.Unavailable)
+        assertTrue(
+            "Expected parallel reason, got $parallelLast",
+            (parallelLast as CloseAt90Result.Unavailable).reasonIt.lowercase().contains("parallela")
+        )
+
+        // Oblique last wall (45° to first wall)
+        val obliqueLast = Guide90Solver.computeCloseAt90(
+            listOf(Point2D(0f, 0f), Point2D(4f, 0f), Point2D(5f, 1f))
+        )
+        assertTrue(obliqueLast is CloseAt90Result.Unavailable)
+        assertTrue((obliqueLast as CloseAt90Result.Unavailable).reasonIt.contains("90°"))
     }
 }

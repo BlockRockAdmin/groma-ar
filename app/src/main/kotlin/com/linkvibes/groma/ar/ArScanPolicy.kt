@@ -4,6 +4,7 @@ import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.Point2D
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.hypot
 import kotlin.math.sin
 
@@ -507,8 +508,13 @@ sealed interface GuideRayResult {
 sealed interface CloseAt90Result {
     data class AddCornerAndClose(val missingCorner: Point2D) : CloseAt90Result
     data object DirectClose : CloseAt90Result
-    data object Unavailable : CloseAt90Result
+    data class Unavailable(val reasonIt: String) : CloseAt90Result
 }
+
+data class ClosingWallDeviation(
+    val deviationDeg: Float,
+    val exceedsTolerance: Boolean
+)
 
 /**
  * Pure 2D planar (x, z) guide solver for ARCore scanning behind furniture/obstacles.
@@ -660,13 +666,13 @@ object Guide90Solver {
      * perpendicular axis.
      */
     fun computeCloseAt90(corners: List<Point2D>): CloseAt90Result {
-        if (corners.size < 3) return CloseAt90Result.Unavailable
+        if (corners.size < 3) return CloseAt90Result.Unavailable("Servono almeno 3 angoli")
         val c0 = corners[0]
         val c1 = corners[1]
         val fDx = c1.x - c0.x
         val fDz = c1.y - c0.y
         val fLen = hypot(fDx, fDz)
-        if (fLen < 0.10f) return CloseAt90Result.Unavailable
+        if (fLen < 0.10f) return CloseAt90Result.Unavailable("1ª parete troppo corta")
         val u0x = fDx / fLen
         val u0z = fDz / fLen
         val v0x = -u0z
@@ -677,7 +683,7 @@ object Guide90Solver {
         val lDx = last.x - prev.x
         val lDz = last.y - prev.y
         val lLen = hypot(lDx, lDz)
-        if (lLen < 0.10f) return CloseAt90Result.Unavailable
+        if (lLen < 0.10f) return CloseAt90Result.Unavailable("Ultima parete troppo corta")
         val uLx = lDx / lLen
         val uLz = lDz / lLen
 
@@ -693,28 +699,73 @@ object Guide90Solver {
             if (RoomGeometryEngine.distance(missing, c0) < 0.20f ||
                 RoomGeometryEngine.distance(missing, last) < 0.20f
             ) {
-                return CloseAt90Result.Unavailable
+                return CloseAt90Result.Unavailable("Ultimo angolo già vicino al 1°")
             }
             val candidate = corners + missing
             if (RoomGeometryEngine.hasSelfIntersection(candidate, closed = true) ||
                 RoomGeometryEngine.polygonArea(candidate) < 0.25f
             ) {
-                return CloseAt90Result.Unavailable
+                return CloseAt90Result.Unavailable("La chiusura incrocerebbe una parete")
             }
             return CloseAt90Result.AddCornerAndClose(missing)
         }
 
         // Case B: last wall is parallel to first wall and already ends on c0's perpendicular axis
-        if (dotFirstLast >= 0.96f && abs(du) <= 0.20f && abs(dv) >= 0.20f) {
-            if (!RoomGeometryEngine.hasSelfIntersection(corners, closed = true) &&
-                RoomGeometryEngine.polygonArea(corners) >= 0.25f
-            ) {
-                return CloseAt90Result.DirectClose
+        if (dotFirstLast >= 0.90f) {
+            if (dotFirstLast >= 0.96f && abs(du) <= 0.20f && abs(dv) >= 0.20f) {
+                return if (!RoomGeometryEngine.hasSelfIntersection(corners, closed = true) &&
+                    RoomGeometryEngine.polygonArea(corners) >= 0.25f
+                ) {
+                    CloseAt90Result.DirectClose
+                } else {
+                    CloseAt90Result.Unavailable("La chiusura incrocerebbe una parete")
+                }
             }
+            return CloseAt90Result.Unavailable("Ultima parete parallela alla 1ª")
         }
 
-        return CloseAt90Result.Unavailable
+        return CloseAt90Result.Unavailable("Ultima parete non a 90° con la 1ª")
     }
+}
+
+/**
+ * Measures how many degrees the closing wall (`corners.last() -> corners.first()`) deviates from
+ * the 1st wall's orthogonal axes (`u0` parallel or `v0` perpendicular).
+ * In 90° mode, a deviation > 5° warns the user before saving to inspect corner #1.
+ */
+fun evaluateClosingWall90Deviation(
+    corners: List<Point2D>,
+    maxDeviationDeg: Float = 5.0f
+): ClosingWallDeviation? {
+    if (corners.size < 3) return null
+    val c0 = corners[0]
+    val c1 = corners[1]
+    val fDx = c1.x - c0.x
+    val fDz = c1.y - c0.y
+    val fLen = hypot(fDx, fDz)
+    if (fLen < 0.05f) return null
+    val u0x = fDx / fLen
+    val u0z = fDz / fLen
+    val v0x = -u0z
+    val v0z = u0x
+
+    val last = corners.last()
+    val cDx = c0.x - last.x
+    val cDz = c0.y - last.y
+    val cLen = hypot(cDx, cDz)
+    if (cLen < 0.05f) return null
+    val uCx = cDx / cLen
+    val uCz = cDz / cLen
+
+    val cosAlign = maxOf(
+        abs(uCx * u0x + uCz * u0z),
+        abs(uCx * v0x + uCz * v0z)
+    ).coerceIn(0f, 1f)
+    val deviationDeg = Math.toDegrees(acos(cosAlign.toDouble())).toFloat()
+    return ClosingWallDeviation(
+        deviationDeg = deviationDeg,
+        exceedsTolerance = deviationDeg > maxDeviationDeg
+    )
 }
 
 /**

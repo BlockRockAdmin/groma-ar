@@ -109,6 +109,7 @@ import com.linkvibes.groma.ar.Guide90Solver
 import com.linkvibes.groma.ar.GuideMode
 import com.linkvibes.groma.ar.MotionStabilityState
 import com.linkvibes.groma.ar.RaycastHitResult
+import com.linkvibes.groma.ar.evaluateClosingWall90Deviation
 import com.linkvibes.groma.ar.mergeManualAndAutoCorners
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Opening
@@ -364,6 +365,7 @@ private fun LiveArCoreScannerContent(
     var measureDirectionSign by remember { mutableFloatStateOf(1f) }
     var tappedCornerIdx by remember { mutableStateOf<Int?>(null) }
     var realigningCornerIdx by remember { mutableStateOf<Int?>(null) }
+    var pendingSkewedCloseSaveDeg by remember { mutableStateOf<Float?>(null) }
 
     val isGuideActive = !scan.isClosed &&
         realigningCornerIdx == null &&
@@ -371,7 +373,7 @@ private fun LiveArCoreScannerContent(
         scan.corners.size >= 2
 
     val closeAt90 = remember(scan.corners, scan.isClosed) {
-        if (!scan.isClosed) Guide90Solver.computeCloseAt90(scan.corners) else CloseAt90Result.Unavailable
+        if (!scan.isClosed) Guide90Solver.computeCloseAt90(scan.corners) else CloseAt90Result.Unavailable("Stanza già chiusa")
     }
 
     val cornerLabelPaint = remember {
@@ -424,6 +426,21 @@ private fun LiveArCoreScannerContent(
         } else {
             commandBus.requestPlaceCornerAnchor(allowUnverifiedProjection = false)
         }
+    }
+
+    fun requestSaveRoomWith90Guard() {
+        val in90Mode = scan.guideMode == GuideMode.ORTHO_90 || scan.snap90Enabled
+        val canSaveBase = scan.corners.size >= 3 &&
+            !RoomGeometryEngine.hasSelfIntersection(scan.corners, closed = true) &&
+            RoomGeometryEngine.polygonArea(scan.corners) >= 0.10f
+        if (in90Mode && canSaveBase) {
+            val deviation = evaluateClosingWall90Deviation(scan.corners, maxDeviationDeg = 5.0f)
+            if (deviation != null && deviation.exceedsTolerance) {
+                pendingSkewedCloseSaveDeg = deviation.deviationDeg
+                return
+            }
+        }
+        if (onSaveRoom()) commandBus.requestClearAnchors()
     }
 
     LaunchedEffect(scan.arPreviewSnap?.snappedToClose) {
@@ -879,16 +896,19 @@ private fun LiveArCoreScannerContent(
                 }
             }
 
-            // Contextual Guide Precision Tools: «Scrivi misura» (Point #2) & «Chiudi a 90°» (Point #3)
+            // Contextual Guide Precision Tools: «Scrivi misura» & «Chiudi a 90°» (always visible from 2+ corners,
+            // dimmed with explicit reason when unavailable so the user knows why!)
             val canScriviMisura = !scan.isClosed &&
                 realigningCornerIdx == null &&
                 scan.corners.size >= 2 &&
                 scan.guideMode != GuideMode.FREE
-            val canClose90 = !scan.isClosed &&
+            val showClose90Chip = !scan.isClosed &&
                 realigningCornerIdx == null &&
-                closeAt90 !is CloseAt90Result.Unavailable
+                scan.corners.size >= 2
+            val close90Available = closeAt90 !is CloseAt90Result.Unavailable
+            val close90Reason = (closeAt90 as? CloseAt90Result.Unavailable)?.reasonIt
 
-            if (canScriviMisura || canClose90) {
+            if (canScriviMisura || showClose90Chip) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -926,44 +946,61 @@ private fun LiveArCoreScannerContent(
                         }
                     }
 
-                    if (canClose90) {
+                    if (showClose90Chip) {
                         Surface(
                             modifier = Modifier.springBounce(onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 when (val res = closeAt90) {
                                     is CloseAt90Result.AddCornerAndClose -> {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         commandBus.requestPlaceExactAnchor(
                                             point = res.missingCorner,
                                             floorElevationY = scan.arFloorElevationY,
                                             closeAfter = true
                                         )
                                     }
-                                    CloseAt90Result.DirectClose -> onCloseArPerimeter()
-                                    CloseAt90Result.Unavailable -> Unit
+                                    CloseAt90Result.DirectClose -> {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onCloseArPerimeter()
+                                    }
+                                    is CloseAt90Result.Unavailable -> {
+                                        onAnchorPlaceRejected("Chiudi a 90° non disponibile: ${res.reasonIt}")
+                                    }
                                 }
                             }),
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color(0xE616A34A),
-                            border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.35f)),
-                            shadowElevation = 6.dp
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (close90Available) Color(0xE616A34A) else Color(0xB312151E),
+                            border = BorderStroke(
+                                0.9.dp,
+                                if (close90Available) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.16f)
+                            ),
+                            shadowElevation = if (close90Available) 6.dp else 2.dp
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     Icons.Outlined.AutoFixHigh,
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = if (close90Available) Color.White else Color.White.copy(alpha = 0.45f),
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Chiudi a 90°",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Column {
+                                    Text(
+                                        text = "Chiudi a 90°",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (close90Available) Color.White else Color.White.copy(alpha = 0.55f),
+                                        fontWeight = if (close90Available) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    if (!close90Available && close90Reason != null) {
+                                        Text(
+                                            text = close90Reason,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFFBBF24).copy(alpha = 0.92f)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1073,9 +1110,7 @@ private fun LiveArCoreScannerContent(
                     primaryActionTextColor = Color.White
                     primaryActionEnabled = true
                     primaryActionIcon = Icons.Outlined.Check
-                    onPrimaryAction = {
-                        if (onSaveRoom()) commandBus.requestClearAnchors()
-                    }
+                    onPrimaryAction = ::requestSaveRoomWith90Guard
                 }
                 autoClosedReady -> {
                     primaryActionLabel = "Conferma ${live.autoDetectedCorners.size} angoli"
@@ -1216,9 +1251,7 @@ private fun LiveArCoreScannerContent(
                         }
                         !scan.isClosed && scan.corners.size >= 3 -> {
                             Surface(
-                                modifier = Modifier.springBounce(onClick = {
-                                    if (onSaveRoom()) commandBus.requestClearAnchors()
-                                }),
+                                modifier = Modifier.springBounce(onClick = ::requestSaveRoomWith90Guard),
                                 shape = CircleShape,
                                 color = palette.sageGreen
                             ) {
@@ -1651,6 +1684,37 @@ private fun LiveArCoreScannerContent(
                                 Text("Riparti da qui", color = Color(0xFFD97706))
                             }
                         }
+                    }
+                }
+            )
+        }
+
+        // Closing-wall > 5° warning in 90° mode before saving
+        pendingSkewedCloseSaveDeg?.let { devDeg ->
+            AlertDialog(
+                onDismissRequest = { pendingSkewedCloseSaveDeg = null },
+                title = { Text("La stanza non si chiude a 90°") },
+                text = {
+                    Text(
+                        text = "La stanza non si chiude a 90°: controlla il 1° angolo " +
+                            "(parete di chiusura fuori asse di ${devDeg.roundToInt()}°)."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { pendingSkewedCloseSaveDeg = null }
+                    ) {
+                        Text("Torna al rilievo")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            pendingSkewedCloseSaveDeg = null
+                            if (onSaveRoom()) commandBus.requestClearAnchors()
+                        }
+                    ) {
+                        Text("Salva comunque", color = Color(0xFFD97706))
                     }
                 }
             )
