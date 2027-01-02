@@ -113,8 +113,17 @@ data class ActivePlanGuideState(
 data class PlanComparisonSummary(
     val roomName: String,
     val sourcePlanName: String,
-    val rows: List<PlanWallComparisonRow>
-)
+    val rows: List<PlanWallComparisonRow>,
+    val measuredCornersCount: Int = rows.size,
+    val planCornersCount: Int = rows.size
+) {
+    val partialHeaderIt: String?
+        get() = if (planCornersCount >= 3 && measuredCornersCount < planCornersCount) {
+            "Rilievo parziale: $measuredCornersCount angoli su $planCornersCount"
+        } else {
+            null
+        }
+}
 
 /**
  * Pure reducer for AR session interruption (session closed, recreated, or tab exit):
@@ -236,8 +245,10 @@ fun resolvePostSavePlanGuideAndComparison(
             orderedPlanCorners = planGuide.orderedPlanCorners,
             measuredCorners = savedCorners,
             fromPlanCornerIndices = savedFromPlanCornerIndices,
-            isMeasuredClosed = true
-        )
+            isMeasuredClosed = savedCorners.size >= planGuide.orderedPlanCorners.size
+        ),
+        measuredCornersCount = savedCorners.size,
+        planCornersCount = planGuide.orderedPlanCorners.size
     )
     val keepGuide = savedCorners.size < planGuide.orderedPlanCorners.size
     return PostSavePlanResolution(

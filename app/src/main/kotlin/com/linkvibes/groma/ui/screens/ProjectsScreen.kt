@@ -25,14 +25,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.HomeWork
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.PrivacyTip
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Sensors
 import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -61,15 +66,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import com.linkvibes.groma.BuildConfig
 import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.HouseProject
 import com.linkvibes.groma.domain.model.RoomModel
@@ -99,6 +108,7 @@ fun ProjectsScreen(
     val palette = SpatialColors.current
     val activeProject = state.activeProject
     var showNewProjectDialog by remember { mutableStateOf(false) }
+    var showCreditsDialog by remember { mutableStateOf(false) }
     var pendingDeleteRoom by remember { mutableStateOf<RoomModel?>(null) }
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -139,7 +149,22 @@ fun ProjectsScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // App Info & Credits Dialog Trigger
+                        Surface(
+                            modifier = Modifier.springBounce(onClick = { showCreditsDialog = true }),
+                            shape = CircleShape,
+                            color = palette.surfacePure,
+                            shadowElevation = 2.dp,
+                            border = BorderStroke(0.6.dp, palette.hairline)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = "Info e Crediti",
+                                tint = palette.inkSecondary,
+                                modifier = Modifier.padding(8.dp).size(18.dp)
+                            )
+                        }
                         // Light Porcelain <-> Apple Midnight Glass Toggle
                         Surface(
                             modifier = Modifier.springBounce(onClick = onToggleDarkTheme),
@@ -152,7 +177,7 @@ fun ProjectsScreen(
                                 imageVector = if (state.isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
                                 contentDescription = "Cambia Tema",
                                 tint = if (state.isDarkTheme) Color(0xFFFBBF24) else palette.inkPrimary,
-                                modifier = Modifier.padding(9.dp).size(18.dp)
+                                modifier = Modifier.padding(8.dp).size(18.dp)
                             )
                         }
                         Surface(
@@ -166,7 +191,7 @@ fun ProjectsScreen(
                                 text = if (state.unitSystem == UnitSystem.METRIC) "m²" else "ft²",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.inkPrimary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
                             )
                         }
                         Surface(
@@ -180,7 +205,7 @@ fun ProjectsScreen(
                                 imageVector = Icons.Outlined.IosShare,
                                 contentDescription = "Esporta",
                                 tint = palette.spatialBlue,
-                                modifier = Modifier.padding(9.dp).size(18.dp)
+                                modifier = Modifier.padding(8.dp).size(18.dp)
                             )
                         }
                     }
@@ -386,6 +411,17 @@ fun ProjectsScreen(
                 ArCorePrivacyNoticeCard()
             }
         }
+
+        // Subtle Portfolio & Credits Footer Row
+        item {
+            StaggeredSpringEntrance(index = 7) {
+                CreditsFooterRow(onClick = { showCreditsDialog = true })
+            }
+        }
+    }
+
+    if (showCreditsDialog) {
+        AppCreditsDialog(onDismiss = { showCreditsDialog = false })
     }
 
     if (showNewProjectDialog) {
@@ -788,6 +824,186 @@ private fun ArCorePrivacyNoticeCard() {
                 text = noticeText,
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.inkSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun CreditsFooterRow(onClick: () -> Unit) {
+    val palette = SpatialColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .springBounce(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "GROMA v${BuildConfig.VERSION_NAME} · Alessandro Lupi — LinkVibes · ",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.inkTertiary,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "Crediti",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.spatialBlue,
+            fontWeight = FontWeight.SemiBold,
+            textDecoration = TextDecoration.Underline
+        )
+    }
+}
+
+@Composable
+private fun AppCreditsDialog(onDismiss: () -> Unit) {
+    val palette = SpatialColors.current
+    val uriHandler = LocalUriHandler.current
+
+    fun openUrlSafely(url: String) {
+        runCatching { uriHandler.openUri(url) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surfacePure,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "GROMA",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.inkPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Versione ${BuildConfig.VERSION_NAME} · 100% offline",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.inkSecondary
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.surfaceTinted,
+                    border = BorderStroke(0.6.dp, palette.spatialBlue.copy(alpha = 0.25f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Autore & Portfolio",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.spatialBlue,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Alessandro Lupi — LinkVibes",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = palette.inkPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Rilievo ambienti con ARCore, planimetrie 2D quotate e modelli 3D locali.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.inkSecondary
+                        )
+                    }
+                }
+
+                CreditsLinkRow(
+                    icon = Icons.Outlined.Public,
+                    title = "Scheda GROMA",
+                    subtitle = "linkvibes.netlify.app/groma/",
+                    onClick = { openUrlSafely("https://linkvibes.netlify.app/groma/") }
+                )
+                CreditsLinkRow(
+                    icon = Icons.Outlined.Language,
+                    title = "Portfolio LinkVibes",
+                    subtitle = "linkvibes.netlify.app",
+                    onClick = { openUrlSafely("https://linkvibes.netlify.app/") }
+                )
+                CreditsLinkRow(
+                    icon = Icons.Outlined.Code,
+                    title = "Repository GitHub",
+                    subtitle = "github.com/BlockRockAdmin/groma-ar",
+                    onClick = { openUrlSafely("https://github.com/BlockRockAdmin/groma-ar") }
+                )
+                CreditsLinkRow(
+                    icon = Icons.Outlined.PrivacyTip,
+                    title = "Privacy Policy",
+                    subtitle = "linkvibes.netlify.app/groma/privacy/",
+                    onClick = { openUrlSafely("https://linkvibes.netlify.app/groma/privacy/") }
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.spatialBlue,
+                    contentColor = palette.onPrimaryAccent
+                )
+            ) {
+                Text("Chiudi")
+            }
+        }
+    )
+}
+
+@Composable
+private fun CreditsLinkRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val palette = SpatialColors.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .springBounce(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = palette.canvasBg,
+        border = BorderStroke(0.6.dp, palette.hairline)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = palette.spatialBlue,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.inkPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                contentDescription = null,
+                tint = palette.inkTertiary,
+                modifier = Modifier.size(15.dp)
             )
         }
     }

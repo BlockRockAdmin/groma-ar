@@ -664,6 +664,23 @@ fun PlanComparisonDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                summary.partialHeaderIt?.let { partialMsg ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0x1FF59E0B),
+                        border = BorderStroke(0.8.dp, Color(0xFFD97706))
+                    ) {
+                        Text(
+                            text = partialMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFB45309),
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+
                 if (hasTurnMismatch) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -730,9 +747,15 @@ fun PlanComparisonDialog(
                     PlanComparisonRowItem(row = row)
                 }
 
-                // Totals row
-                val totalPlan = summary.rows.mapNotNull { it.planMeters }.sum()
-                val totalMeasured = summary.rows.mapNotNull { it.measuredMeters }.sum()
+                // Totals row (on partial scans, compare only paired measured walls so missing walls never distort the diff)
+                val isPartial = summary.partialHeaderIt != null
+                val totalRows = if (isPartial) {
+                    summary.rows.filter { it.planMeters != null && it.measuredMeters != null }
+                } else {
+                    summary.rows
+                }
+                val totalPlan = totalRows.mapNotNull { it.planMeters }.sum()
+                val totalMeasured = totalRows.mapNotNull { it.measuredMeters }.sum()
                 val totalDiff = totalMeasured - totalPlan
                 HorizontalDivider(color = palette.hairline)
                 Row(
@@ -742,7 +765,7 @@ fun PlanComparisonDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Perimetro",
+                        text = if (isPartial) "Parziale (${totalRows.size})" else "Perimetro",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.inkPrimary,
                         fontWeight = FontWeight.Bold,

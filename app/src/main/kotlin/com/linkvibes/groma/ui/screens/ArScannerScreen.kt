@@ -2314,7 +2314,9 @@ private fun LiveArCoreScannerContent(
                 summary = PlanComparisonSummary(
                     roomName = scan.roomName,
                     sourcePlanName = scan.planGuide.sourceRoomName,
-                    rows = rows
+                    rows = rows,
+                    measuredCornersCount = scan.corners.size,
+                    planCornersCount = scan.planGuide.orderedPlanCorners.size
                 ),
                 onDismiss = { showLivePlanComparison = false }
             )

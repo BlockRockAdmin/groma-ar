@@ -470,7 +470,8 @@ object PlanGuideAligner {
         } else {
             emptyList()
         }
-        val closedMeasured = isMeasuredClosed && m >= 3
+        val isPartialRelativeToPlan = n >= 3 && m < n
+        val closedMeasured = isMeasuredClosed && m >= 3 && !isPartialRelativeToPlan
         val measuredLengths = if (m >= 2) {
             RoomGeometryEngine.wallLengths(measuredCorners, closed = closedMeasured)
         } else {
@@ -480,8 +481,11 @@ object PlanGuideAligner {
         val totalWalls = maxOf(planLengths.size, measuredLengths.size)
 
         return List(totalWalls) { idx ->
-            // When corner counts differ, never pair an extra open wall (idx >= n - 1) against the plan's closing wall
-            val pairWithPlan = sameCornerCount || idx <= n - 2
+            // When corner counts differ:
+            // - If fewer corners than the plan (partial scan): only open walls 0..(m-2) are measured;
+            //   never pair the artificial closing wall against plan wall m-1!
+            // - If more corners than the plan: never pair an extra open wall (idx >= n-1) against the plan's closing wall.
+            val pairWithPlan = sameCornerCount || isPartialRelativeToPlan || idx <= n - 2
             val pLen = if (pairWithPlan) planLengths.getOrNull(idx) else null
             val mLen = measuredLengths.getOrNull(idx)
             val diff = if (pLen != null && mLen != null) mLen - pLen else null

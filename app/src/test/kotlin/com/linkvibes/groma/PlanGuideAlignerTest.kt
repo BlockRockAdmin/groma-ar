@@ -788,4 +788,61 @@ class PlanGuideAlignerTest {
         // Already closed room -> no open-room prompt
         assertNull(evaluateOpenRoomSavePrompt(threeOfEight, isClosed = true, planGuideCornerCount = 8))
     }
+
+    @Test
+    fun partialScan3Of8_comparesOnly2OpenWalls_noClosingDiff_andEmitsPartialHeader() {
+        // 8-corner U-shape plan; user saved/previewed halfway with 3 corners.
+        // Closing wall (corner 3 -> corner 1) MUST NOT be paired against plan wall #3!
+        val threeOfEight = uShape8.take(3)
+        val guide8 = ActivePlanGuideState("r8", "Salone U", uShape8)
+
+        // Post-save resolution (previously passed isMeasuredClosed = true and created a bogus diff on wall #3)
+        val postSave = resolvePostSavePlanGuideAndComparison(
+            mode = ScannerMode.ARCORE,
+            planGuide = guide8,
+            savedRoomName = "Rilievo parziale",
+            savedCorners = threeOfEight,
+            savedFromPlanCornerIndices = emptySet()
+        )
+        val summary = postSave.comparisonSummary
+        assertNotNull(summary)
+        assertEquals("Rilievo parziale: 3 angoli su 8", summary!!.partialHeaderIt)
+        assertEquals(8, summary.rows.size)
+
+        // Walls 0 and 1 (the 2 open walls between corners 0-1 and 1-2) are compared cleanly
+        assertNotNull(summary.rows[0].measuredMeters)
+        assertEquals(0.0f, summary.rows[0].diffMeters!!, 0.01f)
+        assertNotNull(summary.rows[1].measuredMeters)
+        assertEquals(0.0f, summary.rows[1].diffMeters!!, 0.01f)
+
+        // Wall 2..7 MUST NOT pair the artificial closing wall 3->1: measured & diff must be null («—»)
+        for (i in 2 until 8) {
+            assertNotNull("Plan wall $i length remains visible", summary.rows[i].planMeters)
+            assertNull("Partial scan wall $i must show '—' instead of closing wall", summary.rows[i].measuredMeters)
+            assertNull("Partial scan wall $i must have NO diff on closing", summary.rows[i].diffMeters)
+        }
+
+        // Direct buildWallComparisonTable with isMeasuredClosed = true ALSO guards against partial closing wall
+        val directRows = PlanGuideAligner.buildWallComparisonTable(
+            orderedPlanCorners = uShape8,
+            measuredCorners = threeOfEight,
+            isMeasuredClosed = true
+        )
+        assertEquals(2, directRows.count { it.measuredMeters != null })
+        assertNull(directRows[2].measuredMeters)
+        assertNull(directRows[2].diffMeters)
+
+        // Full 8/8 scan has NO partial header
+        val fullPostSave = resolvePostSavePlanGuideAndComparison(
+            mode = ScannerMode.ARCORE,
+            planGuide = guide8,
+            savedRoomName = "Rilievo completo",
+            savedCorners = uShape8,
+            savedFromPlanCornerIndices = emptySet()
+        )
+        val fullSummary = fullPostSave.comparisonSummary
+        assertNotNull(fullSummary)
+        assertNull(fullSummary!!.partialHeaderIt)
+        assertEquals(8, fullSummary.rows.count { it.measuredMeters != null })
+    }
 }
