@@ -1,15 +1,29 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
 }
 
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+  if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.inputStream().use { load(it) }
+  }
+}
+val hasReleaseSigning = keystorePropertiesFile.exists() &&
+  !keystoreProperties.getProperty("storeFile").isNullOrBlank() &&
+  !keystoreProperties.getProperty("storePassword").isNullOrBlank() &&
+  !keystoreProperties.getProperty("keyAlias").isNullOrBlank() &&
+  !keystoreProperties.getProperty("keyPassword").isNullOrBlank()
+
 android {
-  namespace = "com.alessandro.roomscanpro"
+  namespace = "com.linkvibes.groma"
   compileSdk = 36
 
   defaultConfig {
-    applicationId = "com.alessandro.roomscanpro"
+    applicationId = "com.linkvibes.groma"
     minSdk = 26
     targetSdk = 36
     versionCode = 1
@@ -18,10 +32,24 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = file(keystoreProperties.getProperty("storeFile"))
+        storePassword = keystoreProperties.getProperty("storePassword")
+        keyAlias = keystoreProperties.getProperty("keyAlias")
+        keyPassword = keystoreProperties.getProperty("keyPassword")
+      }
+    }
+  }
+
   buildTypes {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
     debug {
@@ -69,12 +97,8 @@ dependencies {
   implementation(libs.androidx.compose.material.icons.extended)
   debugImplementation(libs.androidx.compose.ui.tooling)
 
-  // ARCore + CameraX (Hybrid AR / Depth / Camera Pipeline)
+  // Google Play Services for AR (ARCore)
   implementation(libs.arcore)
-  implementation(libs.androidx.camera.core)
-  implementation(libs.androidx.camera.camera2)
-  implementation(libs.androidx.camera.lifecycle)
-  implementation(libs.androidx.camera.view)
 
   // Serialization
   implementation(libs.kotlinx.serialization.json)
