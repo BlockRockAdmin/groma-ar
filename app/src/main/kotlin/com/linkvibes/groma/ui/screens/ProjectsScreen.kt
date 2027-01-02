@@ -878,7 +878,7 @@ private fun AppCreditsDialog(onDismiss: () -> Unit) {
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Versione ${BuildConfig.VERSION_NAME} · 100% offline",
+                    text = "Versione ${BuildConfig.VERSION_NAME} · senza permesso Internet",
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.inkSecondary
                 )
