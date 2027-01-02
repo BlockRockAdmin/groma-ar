@@ -12,8 +12,10 @@ import com.linkvibes.groma.ar.Guide90Solver
 import com.linkvibes.groma.ar.GuideMode
 import com.linkvibes.groma.ar.GuideRayResult
 import com.linkvibes.groma.ar.MergedCornerSlot
+import com.linkvibes.groma.ar.OpenRoomSavePrompt
 import com.linkvibes.groma.ar.evaluateClosingWall90Deviation
 import com.linkvibes.groma.ar.evaluateNearlyOrthoSaveCheck
+import com.linkvibes.groma.ar.evaluateOpenRoomSavePrompt
 import com.linkvibes.groma.ar.mergeManualAndAutoCorners
 import com.linkvibes.groma.ar.rebuildCornersFromAnchors
 import com.linkvibes.groma.ar.shiftCornersForRealignment
@@ -21,8 +23,12 @@ import com.linkvibes.groma.domain.geometry.RoomGeometryEngine
 import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
+import com.linkvibes.groma.ui.viewmodel.ActiveScanState
 import com.linkvibes.groma.ui.viewmodel.ScannerMode
+import com.linkvibes.groma.ui.viewmodel.applyAddOpeningOnLastScannedWall
+import com.linkvibes.groma.ui.viewmodel.applyPlaceCornerManual
 import com.linkvibes.groma.ui.viewmodel.resolveScannerModeOnCapabilitiesRefresh
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -992,5 +998,90 @@ class ArScanPolicyTest {
             check.squaredCorners
         )
         assertEquals(0f, check.maxCornerShiftMeters, 0.001f)
+    }
+
+    @Test
+    fun manualDraw_4CornersCloseByTappingFirst_skipsOpenRoomPrompt_andNoLocalFnRefsInArScannerScreen() {
+        // 1. Reproduce the 1.0.0 manual flow: place 3 corners (open -> 7.51 m closing wall),
+        //    place 4th corner, tap 1st corner to close -> isClosed = true -> NO open-room prompt!
+        var scan = ActiveScanState(mode = ScannerMode.MANUAL, snap90Enabled = true)
+        scan = applyPlaceCornerManual(scan, Point2D(0.0f, 0.0f)).first
+        scan = applyPlaceCornerManual(scan, Point2D(5.0f, 0.0f)).first
+        scan = applyPlaceCornerManual(scan, Point2D(5.0f, 5.60f)).first
+        assertEquals(3, scan.corners.size)
+        assertFalse(scan.isClosed)
+        val promptAt3 = evaluateOpenRoomSavePrompt(scan.corners, scan.isClosed, planGuideCornerCount = null)
+        assertTrue(promptAt3 is OpenRoomSavePrompt.WithoutPlanGuide)
+        assertEquals("La stanza è ancora aperta: la chiudo con una parete di 7,51 m?", promptAt3!!.messageIt)
+
+        // Add 4th corner and close by tapping 1st corner
+        scan = applyPlaceCornerManual(scan, Point2D(0.0f, 5.60f)).first
+        assertEquals(4, scan.corners.size)
+        assertFalse(scan.isClosed)
+        val (closedScan, closeBanner) = applyPlaceCornerManual(scan, Point2D(0.02f, 0.02f))
+        assertTrue("Tapping near corner #1 must close perimeter", closedScan.isClosed)
+        assertNotNull(closeBanner)
+        assertNull(
+            "Closed 4-corner manual room MUST NOT trigger «Stanza non ancora chiusa»",
+            evaluateOpenRoomSavePrompt(closedScan.corners, closedScan.isClosed, planGuideCornerCount = null)
+        )
+
+        // 2. Regression guard on ArScannerScreen.kt: local function references (::localFun) have
+        //    capture-ignoring equality in Kotlin/Compose and freeze captured `scan` state!
+        val sourceFile = listOf(
+            File("src/main/kotlin/com/linkvibes/groma/ui/screens/ArScannerScreen.kt"),
+            File("app/src/main/kotlin/com/linkvibes/groma/ui/screens/ArScannerScreen.kt")
+        ).firstOrNull { it.exists() }
+        assertNotNull("ArScannerScreen.kt must be locatable for Compose lambda regression test", sourceFile)
+        val src = sourceFile!!.readText()
+        val bareLocalFnRef = Regex("""(?<![A-Za-z0-9_])::[a-z][A-Za-z0-9_]*""")
+        val matches = bareLocalFnRef.findAll(src).map { it.value }.toList()
+        assertTrue(
+            "ArScannerScreen.kt must NEVER pass local function references (found: $matches); use lambdas instead",
+            matches.isEmpty()
+        )
+        assertTrue(src.contains("onSaveRoom = { requestManualSaveWithOpenGuard() }"))
+        assertTrue(src.contains("onPlaceCorner = { requestManualSaveWithOpenGuard() }"))
+        assertTrue(src.contains("BackHandler { requestExitAr() }"))
+        assertTrue(src.contains("springBounce(onClick = { requestExitAr() })"))
+    }
+
+    @Test
+    fun addOpeningOnLastScannedWall_placesDoorAndWindowWithoutOverlap_andWarnsWhenFull() {
+        // 2.50 m wall: fits Door (0.85 m) + 0.10 m gap + Window (1.30 m) + margins (0.10 m each) = 2.45 m <= 2.50 m
+        // Third opening has 0 m remaining -> MUST warn and keep existing openings untouched!
+        var scan = ActiveScanState(
+            mode = ScannerMode.MANUAL,
+            corners = listOf(Point2D(0.0f, 0.0f), Point2D(2.50f, 0.0f)),
+            ceilingHeightMeters = 2.70f
+        )
+
+        val (afterDoor, doorMsg) = applyAddOpeningOnLastScannedWall(scan, OpeningType.DOOR)
+        assertEquals(1, afterDoor.openings.size)
+        assertTrue(doorMsg.contains("Porta"))
+        val door = afterDoor.openings[0]
+        assertEquals(0.10f, door.offsetFromStartMeters, 0.01f)
+        assertEquals(0.85f, door.widthMeters, 0.01f)
+
+        val (afterWindow, windowMsg) = applyAddOpeningOnLastScannedWall(afterDoor, OpeningType.WINDOW)
+        assertEquals(2, afterWindow.openings.size)
+        assertTrue(windowMsg.contains("Finestra"))
+        val win = afterWindow.openings[1]
+        assertTrue(
+            "Window must start strictly after Door + gap (door end=${door.offsetFromStartMeters + door.widthMeters}, win start=${win.offsetFromStartMeters})",
+            win.offsetFromStartMeters >= door.offsetFromStartMeters + door.widthMeters + 0.09f
+        )
+        assertTrue(
+            "Window must stay inside wall margin (end=${win.offsetFromStartMeters + win.widthMeters})",
+            win.offsetFromStartMeters + win.widthMeters <= 2.41f
+        )
+
+        // Third opening: NO free space left -> openings count stays 2 and clear warning is emitted!
+        val (afterFull, fullMsg) = applyAddOpeningOnLastScannedWall(afterWindow, OpeningType.DOOR)
+        assertEquals("Full wall must reject overlapping opening", 2, afterFull.openings.size)
+        assertTrue(
+            "Must warn user when no free space remains (got: $fullMsg)",
+            fullMsg.lowercase().contains("nessuno spazio")
+        )
     }
 }

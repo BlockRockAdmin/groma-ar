@@ -486,7 +486,7 @@ private fun LiveArCoreScannerContent(
         }
     }
 
-    BackHandler(onBack = ::requestExitAr)
+    BackHandler { requestExitAr() }
 
     fun triggerPlaceCornerWithGuard() {
         val currentHit = live.floorHit
@@ -885,7 +885,7 @@ private fun LiveArCoreScannerContent(
                 ) {
                     // Single-menu top-left X close button with unsaved corners confirmation
                     Surface(
-                        modifier = Modifier.springBounce(onClick = ::requestExitAr),
+                        modifier = Modifier.springBounce(onClick = { requestExitAr() }),
                         shape = CircleShape,
                         color = SpatialColors.GlassDark,
                         border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.24f))
@@ -2886,12 +2886,12 @@ private fun ManualDrawingContent(
             unitSystem = state.unitSystem,
             primaryEnabled = scan.corners.size >= 3,
             primaryLabel = "Salva & 3D",
-            onPlaceCorner = ::requestManualSaveWithOpenGuard,
+            onPlaceCorner = { requestManualSaveWithOpenGuard() },
             onAddOpening = onAddOpening,
             onUndo = onUndo,
             onReset = onReset,
             onSetCeilingHeight = onSetCeilingHeight,
-            onSaveRoom = ::requestManualSaveWithOpenGuard,
+            onSaveRoom = { requestManualSaveWithOpenGuard() },
             forceDarkDock = palette.isDark,
             manualModeDock = true,
             modifier = Modifier

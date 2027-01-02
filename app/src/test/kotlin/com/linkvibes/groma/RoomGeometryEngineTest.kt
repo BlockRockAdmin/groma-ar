@@ -396,4 +396,60 @@ class RoomGeometryEngineTest {
         assertAllCornersAre90Degrees(alignedL, "Axis-aligned L-shape (23°)")
         assertTrue(kotlin.math.abs(alignedL[1].y - alignedL[0].y) < 0.01f)
     }
+
+    @Test
+    fun placeOpeningWithoutOverlap_findsFirstFreeSpanAroundCenteredOpeningAndRejectsTinyWall() {
+        // Wall 4.00 m with a pre-existing centered Door at [1.55, 2.40]:
+        // First free span is [0.10, 1.45] (1.35 m >= 1.30 m default Window!) -> Window placed at 0.10..1.40!
+        val centeredDoor = com.linkvibes.groma.domain.model.Opening(
+            wallIndex = 0,
+            type = com.linkvibes.groma.domain.model.OpeningType.DOOR,
+            offsetFromStartMeters = 1.55f,
+            widthMeters = 0.85f
+        )
+        val res1 = RoomGeometryEngine.placeOpeningWithoutOverlap(
+            wallIndex = 0,
+            wallLengthMeters = 4.00f,
+            ceilingHeightMeters = 2.70f,
+            existingOpenings = listOf(centeredDoor),
+            type = com.linkvibes.groma.domain.model.OpeningType.WINDOW
+        )
+        assertTrue(res1 is RoomGeometryEngine.OpeningPlacementResult.Placed)
+        val win1 = (res1 as RoomGeometryEngine.OpeningPlacementResult.Placed).opening
+        assertEquals(0.10f, win1.offsetFromStartMeters, 0.01f)
+        assertEquals(1.30f, win1.widthMeters, 0.01f)
+
+        // Second Window goes into the right-hand free span [2.50, 3.90] (1.40 m >= 1.30 m) -> 2.50..3.80!
+        val res2 = RoomGeometryEngine.placeOpeningWithoutOverlap(
+            wallIndex = 0,
+            wallLengthMeters = 4.00f,
+            ceilingHeightMeters = 2.70f,
+            existingOpenings = listOf(centeredDoor, win1),
+            type = com.linkvibes.groma.domain.model.OpeningType.WINDOW
+        )
+        assertTrue(res2 is RoomGeometryEngine.OpeningPlacementResult.Placed)
+        val win2 = (res2 as RoomGeometryEngine.OpeningPlacementResult.Placed).opening
+        assertEquals(2.50f, win2.offsetFromStartMeters, 0.01f)
+        assertEquals(1.30f, win2.widthMeters, 0.01f)
+
+        // Third opening on the now-full 4.00 m wall -> NoSpace!
+        val res3 = RoomGeometryEngine.placeOpeningWithoutOverlap(
+            wallIndex = 0,
+            wallLengthMeters = 4.00f,
+            ceilingHeightMeters = 2.70f,
+            existingOpenings = listOf(centeredDoor, win1, win2),
+            type = com.linkvibes.groma.domain.model.OpeningType.DOOR
+        )
+        assertTrue(res3 is RoomGeometryEngine.OpeningPlacementResult.NoSpace)
+
+        // Too-short wall (0.55 m -> usable 0.35 m < 0.45 m min) -> NoSpace!
+        val tooShort = RoomGeometryEngine.placeOpeningWithoutOverlap(
+            wallIndex = 1,
+            wallLengthMeters = 0.55f,
+            ceilingHeightMeters = 2.70f,
+            existingOpenings = emptyList(),
+            type = com.linkvibes.groma.domain.model.OpeningType.DOOR
+        )
+        assertTrue(tooShort is RoomGeometryEngine.OpeningPlacementResult.NoSpace)
+    }
 }

@@ -258,6 +258,61 @@ fun resolvePostSavePlanGuideAndComparison(
 }
 
 /**
+ * Pure reducer for placing a corner in Manual Drawing mode (including snap-to-close on corner #1).
+ */
+fun applyPlaceCornerManual(
+    current: ActiveScanState,
+    worldPoint: Point2D
+): Pair<ActiveScanState, String?> {
+    if (current.mode != ScannerMode.MANUAL || current.isClosed) return current to null
+    val snap = RoomGeometryEngine.snapCorner(worldPoint, current.corners, current.snap90Enabled)
+    if (snap.snappedToClose && current.corners.size >= 3) {
+        if (RoomGeometryEngine.hasSelfIntersection(current.corners, closed = true)) {
+            return current to "Perimetro incrociato: impossibile chiudere la stanza. Usa Annulla per correggere."
+        }
+        return current.copy(isClosed = true) to "Perimetro chiuso. Salva la stanza o aggiungi infissi."
+    }
+    return current.copy(
+        corners = current.corners + snap.point,
+        arCornerCount = 0,
+        realDepthSamplesCount = 0
+    ) to null
+}
+
+/**
+ * Pure reducer for adding a door/window on the last scanned wall without overlapping any existing
+ * openings on that wall. Finds the first free span or returns an Italian warning if no space exists.
+ */
+fun applyAddOpeningOnLastScannedWall(
+    current: ActiveScanState,
+    type: OpeningType
+): Pair<ActiveScanState, String> {
+    if (current.corners.size < 2) {
+        return current to "Posiziona almeno 2 angoli prima di aggiungere un infisso."
+    }
+    val wallIdx = if (current.isClosed) current.corners.lastIndex else (current.corners.size - 2)
+    val lengths = RoomGeometryEngine.wallLengths(current.corners, closed = current.isClosed)
+    val wallLen = lengths.getOrNull(wallIdx) ?: 0f
+    return when (
+        val placement = RoomGeometryEngine.placeOpeningWithoutOverlap(
+            wallIndex = wallIdx,
+            wallLengthMeters = wallLen,
+            ceilingHeightMeters = current.ceilingHeightMeters,
+            existingOpenings = current.openings,
+            type = type
+        )
+    ) {
+        is RoomGeometryEngine.OpeningPlacementResult.Placed -> {
+            current.copy(openings = current.openings + placement.opening) to
+                "${type.displayNameIt} aggiunta alla parete ${wallIdx + 1}"
+        }
+        is RoomGeometryEngine.OpeningPlacementResult.NoSpace -> {
+            current to placement.reasonIt
+        }
+    }
+}
+
+/**
  * Pure reducer for «Rifai l'angolo» in the wall discrepancy dialog:
  * ALWAYS uncloses the perimeter AND drops the last corner (even when the room had just closed
  * on the closing wall), keeping `rawAnchorCorners`, `corners`, `openings`, and `fromPlanCornerIndices`
@@ -710,20 +765,25 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
         val room = project.rooms.firstOrNull { it.id == roomId } ?: return
         val lengths = RoomGeometryEngine.wallLengths(room.corners, closed = true)
         val wallLen = lengths.getOrNull(wallIndex) ?: return
-        val width = type.defaultWidthMeters.coerceAtMost((wallLen - 0.25f).coerceAtLeast(0.45f))
-        val offset = ((wallLen - width) * 0.5f).coerceAtLeast(0.10f)
-        val newOpening = Opening(
-            wallIndex = wallIndex,
-            type = type,
-            offsetFromStartMeters = offset,
-            widthMeters = width,
-            heightMeters = type.defaultHeightMeters.coerceAtMost(room.ceilingHeightMeters - 0.15f),
-            sillHeightMeters = type.defaultSillMeters
-        )
-        val updated = room.copy(openings = room.openings + newOpening)
-        viewModelScope.launch {
-            repository.updateRoomInProject(project.id, updated)
-            _uiState.update { it.copy(statusBanner = "${type.displayNameIt} aggiunta alla parete ${wallIndex + 1}") }
+        when (
+            val placement = RoomGeometryEngine.placeOpeningWithoutOverlap(
+                wallIndex = wallIndex,
+                wallLengthMeters = wallLen,
+                ceilingHeightMeters = room.ceilingHeightMeters,
+                existingOpenings = room.openings,
+                type = type
+            )
+        ) {
+            is RoomGeometryEngine.OpeningPlacementResult.Placed -> {
+                val updated = room.copy(openings = room.openings + placement.opening)
+                viewModelScope.launch {
+                    repository.updateRoomInProject(project.id, updated)
+                    _uiState.update { it.copy(statusBanner = "${type.displayNameIt} aggiunta alla parete ${wallIndex + 1}") }
+                }
+            }
+            is RoomGeometryEngine.OpeningPlacementResult.NoSpace -> {
+                _uiState.update { it.copy(statusBanner = placement.reasonIt) }
+            }
         }
     }
 
@@ -1273,52 +1333,18 @@ class RoomScanViewModel(application: Application) : AndroidViewModel(application
      */
     fun placeCornerManual(worldPoint: Point2D) {
         _uiState.update { state ->
-            val s = state.scan
-            if (s.mode != ScannerMode.MANUAL || s.isClosed) return@update state
-            val snap = RoomGeometryEngine.snapCorner(worldPoint, s.corners, s.snap90Enabled)
-            if (snap.snappedToClose && s.corners.size >= 3) {
-                if (RoomGeometryEngine.hasSelfIntersection(s.corners, closed = true)) {
-                    return@update state.copy(
-                        statusBanner = "Perimetro incrociato: impossibile chiudere la stanza. Usa Annulla per correggere."
-                    )
-                }
-                return@update state.copy(
-                    scan = s.copy(isClosed = true),
-                    statusBanner = "Perimetro chiuso. Salva la stanza o aggiungi infissi."
-                )
-            }
+            val (nextScan, banner) = applyPlaceCornerManual(state.scan, worldPoint)
             state.copy(
-                scan = s.copy(
-                    corners = s.corners + snap.point,
-                    arCornerCount = 0,
-                    realDepthSamplesCount = 0
-                )
+                scan = nextScan,
+                statusBanner = banner ?: state.statusBanner
             )
         }
     }
 
     fun addOpeningOnLastScannedWall(type: OpeningType) {
         _uiState.update { state ->
-            val s = state.scan
-            if (s.corners.size < 2) {
-                return@update state.copy(statusBanner = "Posiziona almeno 2 angoli prima di aggiungere un infisso.")
-            }
-            val wallIdx = if (s.isClosed) s.corners.lastIndex else (s.corners.size - 2)
-            val lengths = RoomGeometryEngine.wallLengths(s.corners, closed = s.isClosed)
-            val wallLen = lengths.getOrNull(wallIdx) ?: 2.0f
-            val width = type.defaultWidthMeters.coerceAtMost((wallLen - 0.20f).coerceAtLeast(0.45f))
-            val opening = Opening(
-                wallIndex = wallIdx,
-                type = type,
-                offsetFromStartMeters = ((wallLen - width) * 0.5f).coerceAtLeast(0.10f),
-                widthMeters = width,
-                heightMeters = type.defaultHeightMeters.coerceAtMost(s.ceilingHeightMeters - 0.15f),
-                sillHeightMeters = type.defaultSillMeters
-            )
-            state.copy(
-                scan = s.copy(openings = s.openings + opening),
-                statusBanner = "${type.displayNameIt} aggiunta alla parete ${wallIdx + 1}"
-            )
+            val (nextScan, banner) = applyAddOpeningOnLastScannedWall(state.scan, type)
+            state.copy(scan = nextScan, statusBanner = banner)
         }
     }
 

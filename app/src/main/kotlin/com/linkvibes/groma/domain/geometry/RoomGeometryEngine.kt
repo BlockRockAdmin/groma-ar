@@ -3,6 +3,7 @@ package com.linkvibes.groma.domain.geometry
 import com.linkvibes.groma.domain.model.Bounds2D
 import com.linkvibes.groma.domain.model.HouseMetrics
 import com.linkvibes.groma.domain.model.HouseProject
+import com.linkvibes.groma.domain.model.Opening
 import com.linkvibes.groma.domain.model.OpeningType
 import com.linkvibes.groma.domain.model.Point2D
 import com.linkvibes.groma.domain.model.RoomMetrics
@@ -788,6 +789,93 @@ object RoomGeometryEngine {
         val c2 = cross(b, c, p)
         val c3 = cross(c, a, p)
         return c1 >= -1e-5f && c2 >= -1e-5f && c3 >= -1e-5f
+    }
+
+    sealed interface OpeningPlacementResult {
+        data class Placed(val opening: Opening) : OpeningPlacementResult
+        data class NoSpace(val reasonIt: String) : OpeningPlacementResult
+    }
+
+    /**
+     * Places a new [Opening] of [type] on [wallIndex] inside the FIRST free non-overlapping span
+     * along `[marginMeters, wallLengthMeters - marginMeters]`, respecting [gapMeters] clearance
+     * from every existing opening on the same wall.
+     * - Prefers full [OpeningType.defaultWidthMeters]; falls back to the first free span >= [minWidthMeters].
+     * - If no free span can accommodate the opening, returns [OpeningPlacementResult.NoSpace].
+     */
+    fun placeOpeningWithoutOverlap(
+        wallIndex: Int,
+        wallLengthMeters: Float,
+        ceilingHeightMeters: Float,
+        existingOpenings: List<Opening>,
+        type: OpeningType,
+        marginMeters: Float = 0.10f,
+        gapMeters: Float = 0.10f,
+        minWidthMeters: Float = 0.45f
+    ): OpeningPlacementResult {
+        val usableEnd = wallLengthMeters - marginMeters
+        if (usableEnd - marginMeters < minWidthMeters - 1e-4f) {
+            return OpeningPlacementResult.NoSpace(
+                "Parete ${wallIndex + 1} troppo corta per aggiungere ${type.displayNameIt}."
+            )
+        }
+
+        val onWall = existingOpenings
+            .filter { it.wallIndex == wallIndex }
+            .sortedBy { it.offsetFromStartMeters }
+
+        val freeSpans = mutableListOf<Pair<Float, Float>>()
+        var cursor = marginMeters
+        for (op in onWall) {
+            val blockedStart = (op.offsetFromStartMeters - gapMeters).coerceAtLeast(marginMeters)
+            if (blockedStart - cursor >= 1e-4f) {
+                freeSpans.add(cursor to blockedStart)
+            }
+            val blockedEnd = op.offsetFromStartMeters + op.widthMeters + gapMeters
+            if (blockedEnd > cursor) {
+                cursor = blockedEnd
+            }
+        }
+        if (usableEnd - cursor >= 1e-4f) {
+            freeSpans.add(cursor to usableEnd)
+        }
+
+        // Pass 1: first free span fitting the full default width
+        val fullSpan = freeSpans.firstOrNull { (start, end) ->
+            end - start >= type.defaultWidthMeters - 1e-4f
+        }
+        val chosen = if (fullSpan != null) {
+            fullSpan.first to type.defaultWidthMeters
+        } else {
+            // Pass 2: first free span fitting at least minWidthMeters
+            val reducedSpan = freeSpans.firstOrNull { (start, end) ->
+                end - start >= minWidthMeters - 1e-4f
+            }
+            if (reducedSpan != null) {
+                val fittedW = ((reducedSpan.second - reducedSpan.first) * 100f).toInt() / 100f
+                if (fittedW >= minWidthMeters) {
+                    reducedSpan.first to fittedW.coerceAtMost(type.defaultWidthMeters)
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        } ?: return OpeningPlacementResult.NoSpace(
+            "Nessuno spazio libero sulla parete ${wallIndex + 1} per aggiungere ${type.displayNameIt}."
+        )
+
+        val roundedOffset = (chosen.first * 100f).roundToInt() / 100f
+        val roundedWidth = (chosen.second * 100f).roundToInt() / 100f
+        val opening = Opening(
+            wallIndex = wallIndex,
+            type = type,
+            offsetFromStartMeters = roundedOffset.coerceIn(marginMeters, (usableEnd - roundedWidth).coerceAtLeast(marginMeters)),
+            widthMeters = roundedWidth,
+            heightMeters = type.defaultHeightMeters.coerceAtMost(ceilingHeightMeters - 0.15f),
+            sillHeightMeters = type.defaultSillMeters
+        )
+        return OpeningPlacementResult.Placed(opening)
     }
 
     fun formatLength(meters: Float, unit: UnitSystem): String {
