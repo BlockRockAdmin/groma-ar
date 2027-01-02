@@ -1,6 +1,6 @@
 # GROMA — Rilievo Ambienti con ARCore, Planimetrie 2D e Modelli 3D
 
-**GROMA** (`com.linkvibes.groma`) è un'app Android **100% offline** in Kotlin + Jetpack Compose per rilevare gli angoli delle stanze con **Google Play Services for AR (ARCore)** (anche con mobili davanti agli spigoli tramite **Guida 90° in pianta**) oppure tramite **Disegno Manuale**, rifinire le **planimetrie 2D quotate** ed esplorare il **modello 3D locale** della stanza o dell'intero appartamento.
+**GROMA** (`com.linkvibes.groma`) è un'app Android **senza permesso Internet** in Kotlin + Jetpack Compose per rilevare gli angoli delle stanze con **Google Play Services for AR (ARCore)** (anche con mobili davanti agli spigoli tramite **Guida 90° in pianta**) oppure tramite **Disegno Manuale**, rifinire le **planimetrie 2D quotate** ed esplorare il **modello 3D locale** della stanza o dell'intero appartamento.
 
 - **Manuale completo (PDF):** [**Scarica o leggi la Guida Completa, Comandi e Funzionalità (PDF, 6 pagine)**](docs/GROMA-Guida-Completa.pdf)
 - **Showcase Web:** https://linkvibes.netlify.app/groma/
@@ -50,7 +50,7 @@ Le schermate mostrano l'appartamento di esempio incluso nell'app, non un rilievo
   - **Trascina un angolo** con **Snap 90°** magnetico X/Y, aggiungi un nuovo vertice (**`+ Angolo`**) o elimina un angolo.
   - **«Raddrizza a 90°»** (squadra tutte le pareti rispetto alla 1ª parete, chiudendo con precisione a 90° anche l'ultimo spigolo) e **«Annulla»** con cronologia per stanza.
 
-### 4. Modello 3D locale ed Esportazione 100% offline
+### 4. Modello 3D locale ed Esportazione sul telefono
 - **Visualizzatore 3D locale** (non in AR) con altezza soffitto impostata manualmente (`2,20–4,00 m`), 3 stili (*Maquette*, *Vetro Spatial*, *Schizzo CAD*), 3 inquadrature rapide (*Frontale*, *Isometrica*, *Dall'Alto*), toggle *Arredi*, *Soffitto* e *Orbita*.
 - **Esportazione locale tramite `FileProvider`** (**Casa Intera** o **Solo `<nome stanza>`**): **OBJ (3D)**, **SVG (2D con quote pareti)**, **Report Tecnico (.txt)** e **JSON**.
 
